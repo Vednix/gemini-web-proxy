@@ -1,0 +1,41 @@
+{
+  "name": "gemini-web-proxy",
+  "version": "0.1.0",
+  "description": "Zero-dependency OpenAI-compatible and OpenCode-compatible HTTP proxy and MCP media server for Google Gemini Web",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Vednix/gemini-web-proxy.git"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "gemini-web": "src/proxy.mjs",
+    "gemini-web-login": "src/login.mjs",
+    "gemini-web-sync": "src/sync.mjs",
+    "gemini-web-doctor": "src/doctor.mjs",
+    "gemini-web-preflight": "src/preflight.mjs",
+    "gemini-web-models": "src/choose-models.mjs",
+    "gemini-web-system-prompt": "src/set-system-prompt.mjs",
+    "gemini-web-mcp": "src/mcp-media.mjs"
+  },
+  "scripts": {
+    "start": "node src/proxy.mjs",
+    "login": "node src/login.mjs",
+    "sync": "node src/sync.mjs",
+    "doctor": "node src/doctor.mjs",
+    "preflight": "node src/preflight.mjs",
+    "models": "node src/choose-models.mjs",
+    "test": "node --test test/*.test.mjs",
+    "smoke": "node test/smoke.mjs"
+  },
+  "keywords": [
+    "gemini",
+    "openai-proxy",
+    "opencode",
+    "mcp",
+    "llm-proxy"
+  ]
+}

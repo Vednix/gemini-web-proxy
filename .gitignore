@@ -1,0 +1,14 @@
+node_modules/
+.diag/
+*.log
+session.json
+models-cache.json
+browser-profile/
+.env
+env
+.orchestrator/
+generated-images/
+generated-videos/
+tmp/
+.DS_Store
+Thumbs.db
