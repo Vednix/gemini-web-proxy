@@ -5,6 +5,7 @@ import {
   DBSC_DISABLED_FEATURES,
   extractSessionFromCdp,
   findChromeExecutable,
+  linuxServerFlags,
 } from './browser-signin.mjs';
 import { CdpClient, fetchJsonTargets, waitForDevToolsActivePort } from './cdp.mjs';
 import { readJsonSafe } from './config.mjs';
@@ -146,9 +147,11 @@ export class BrowserEngine {
   async _start() {
     await this._teardown();
 
-    const chromeExe = findChromeExecutable(this.config.chromePath);
+    const chromeExe = findChromeExecutable(this.config.chromePath, this.config.configDir);
     if (!chromeExe) {
-      throw new Error('Could not find Chrome/Chromium/Edge executable. Set GEMINI_WEB_CHROME_PATH.');
+      throw new Error(
+        'Could not find Chrome/Chromium/Edge executable. Run `gemini-web-browser --install` or set GEMINI_WEB_CHROME_PATH.',
+      );
     }
     if (!existsSync(this.config.profileDir)) {
       throw new Error(`Browser profile missing at ${this.config.profileDir}. Run gemini-web-login first.`);
@@ -168,6 +171,7 @@ export class BrowserEngine {
       '--disable-renderer-backgrounding',
       '--disable-backgrounding-occluded-windows',
       '--window-size=1280,900',
+      ...linuxServerFlags(),
       'https://gemini.google.com/app?hl=en',
     ];
 
@@ -352,17 +356,22 @@ export class BrowserEngine {
     const openMenu = async () => {
       const ok = await this._realClickSelector('button[data-test-id="bard-mode-menu-button"]');
       if (!ok) return false;
-      await new Promise((r) => setTimeout(r, 300));
-      const hadPromo = await this._eval(`(() => {
-        const hasItems = Boolean(document.querySelector('gem-menu-item[data-test-id^="bard-mode-option-"]'));
-        const txt = document.body?.innerText || '';
-        return !hasItems && /periodic table of gemini/i.test(txt);
-      })()`);
-      if (hadPromo) {
-        await this._dismissOverlays();
-        await new Promise((r) => setTimeout(r, 200));
-        await this._realClickSelector('button[data-test-id="bard-mode-menu-button"]');
-        await new Promise((r) => setTimeout(r, 300));
+      const menuDeadline = Date.now() + 1200;
+      while (Date.now() < menuDeadline) {
+        const ready = await this._eval(
+          `Boolean(document.querySelector('gem-menu-item[data-test-id^="bard-mode-option-"]'))`,
+        );
+        if (ready) return true;
+        const hadPromo = await this._eval(`(() => {
+          const txt = document.body?.innerText || '';
+          return /periodic table of gemini/i.test(txt);
+        })()`);
+        if (hadPromo) {
+          await this._dismissOverlays();
+          await new Promise((r) => setTimeout(r, 200));
+          await this._realClickSelector('button[data-test-id="bard-mode-menu-button"]');
+        }
+        await new Promise((r) => setTimeout(r, 120));
       }
       return true;
     };
@@ -492,37 +501,63 @@ export class BrowserEngine {
 
   async _attachFiles(filePaths = []) {
     if (!filePaths.length) return;
-    const opened = await this._realClickSelector('button[aria-label*="Upload & tools" i]');
-    if (!opened) {
-      throw new Error('Could not open Gemini "Upload & tools" menu for file attachment.');
-    }
+    await this._realClickSelector('button[aria-label*="Upload & tools" i]');
     await new Promise((r) => setTimeout(r, 300));
 
-    const chooserPromise = this.pageCdp.once('Page.fileChooserOpened', () => true, 15000);
-    const clickedUploader = await this._realClickSelector(
-      'button[data-test-id="local-images-files-uploader-button"], gem-menu-item[aria-label*="Upload files" i]',
-    );
-    if (!clickedUploader) {
-      await this._dismissOverlays();
-      throw new Error('Could not locate Gemini "Upload files" menu button.');
+    const imageExtRe = /\.(png|jpe?g|webp|gif|bmp|mp4|webm|mov)$/i;
+    const imageFiles = filePaths.filter((p) => imageExtRe.test(p));
+    const docFiles = filePaths.filter((p) => !imageExtRe.test(p));
+
+    const doc = await this.pageCdp.send('DOM.getDocument', { depth: -1 });
+
+    if (imageFiles.length > 0) {
+      const imgInput = await this.pageCdp.send('DOM.querySelector', {
+        nodeId: doc.root.nodeId,
+        selector: 'input[type="file"][accept*="image"]',
+      });
+      if (!imgInput?.nodeId) {
+        await this._dismissOverlays();
+        throw new Error('Could not locate Gemini image <input type="file"> element.');
+      }
+      await this.pageCdp.send('DOM.setFileInputFiles', {
+        nodeId: imgInput.nodeId,
+        files: imageFiles,
+      });
     }
 
-    const chooser = await chooserPromise;
-    await this.pageCdp.send('DOM.setFileInputFiles', {
-      backendNodeId: chooser.backendNodeId,
-      files: filePaths,
-    });
+    if (docFiles.length > 0) {
+      let docInput = await this.pageCdp.send('DOM.querySelector', {
+        nodeId: doc.root.nodeId,
+        selector: '[data-test-id="uploader-images-files-button-advanced"] input[type="file"], input[type="file"][accept*=".pdf"]',
+      });
+      if (!docInput?.nodeId) {
+        docInput = await this.pageCdp.send('DOM.querySelector', {
+          nodeId: doc.root.nodeId,
+          selector: 'input[type="file"]',
+        });
+      }
+      if (!docInput?.nodeId) {
+        await this._dismissOverlays();
+        throw new Error('Could not locate Gemini document <input type="file"> element.');
+      }
+      await this.pageCdp.send('DOM.setFileInputFiles', {
+        nodeId: docInput.nodeId,
+        files: docFiles,
+      });
+    }
+
+    await this._dismissOverlays();
 
     const deadline = Date.now() + 30000;
     while (Date.now() < deadline) {
       const uploading = await this._eval(`(() => {
-        const spinner = document.querySelector('[data-test-id*="upload"] mat-progress-spinner, [aria-busy="true"]');
+        const spinner = document.querySelector('[data-test-id*="upload"] mat-progress-spinner, uploader-file-preview mat-progress-spinner, [aria-busy="true"]');
         return Boolean(spinner);
       })()`);
       if (!uploading) break;
       await new Promise((r) => setTimeout(r, 250));
     }
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 700));
   }
 
   async _insertPromptAndSend(prompt) {
@@ -551,20 +586,44 @@ export class BrowserEngine {
       await this.pageCdp.send('Input.insertText', { text: text.slice(i, i + chunkSize) });
     }
 
-    await new Promise((r) => setTimeout(r, 150));
-
-    const clickedSend = await this._eval(`(() => {
-      const btn = document.querySelector('button[aria-label*="Send" i], button[aria-label*="Enviar" i], button.send-button');
-      if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
+    const deadline = Date.now() + 3000;
+    let clickedSend = false;
+    while (Date.now() < deadline) {
+      clickedSend = await this._eval(`(() => {
+        const btn = document.querySelector('button[aria-label="Send message" i], button[aria-label="Enviar mensagem" i], button.send-button');
+        if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+        const r = btn.getBoundingClientRect();
+        if (!(r.width > 0 && r.height > 0)) return false;
         btn.click();
         return true;
-      }
-      return false;
-    })()`);
+      })()`);
+      if (clickedSend) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
 
     if (!clickedSend) {
       await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter' });
       await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter' });
+    }
+
+    // Verify composer submitted within 1.5s; if still sitting with text, press Enter once cleanly
+    await new Promise((r) => setTimeout(r, 400));
+    const stillUnsent = await this._eval(`(() => {
+      const editor = document.querySelector('.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"]');
+      const txt = (editor?.innerText || '').trim();
+      const sendBtn = document.querySelector('button[aria-label="Send message" i], button[aria-label="Enviar mensagem" i], button.send-button');
+      const stopBtn = document.querySelector('button[aria-label*="Stop" i], button[aria-label*="Parar" i]');
+      return Boolean(txt.length > 0 && sendBtn && !sendBtn.disabled && !stopBtn);
+    })()`);
+    if (stillUnsent) {
+      this.log.debug('Send click did not clear editor; retrying via real mouse click + Enter');
+      await this._realClickSelector('button[aria-label="Send message" i], button[aria-label="Enviar mensagem" i], button.send-button');
+      await new Promise((r) => setTimeout(r, 250));
+      const stillThere = await this._eval(`Boolean((document.querySelector('.ql-editor')?.innerText || '').trim().length > 0)`);
+      if (stillThere) {
+        await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter' });
+        await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter' });
+      }
     }
   }
 

@@ -48,12 +48,27 @@ function sendJson(res, statusCode, payload) {
 }
 
 function sendError(res, err) {
-  const status = Number(err?.statusCode) || (err?.message?.toLowerCase().includes('sign-in') || err?.message?.toLowerCase().includes('expired') ? 401 : 500);
+  const status =
+    Number(err?.statusCode) ||
+    (err?.message?.toLowerCase().includes('sign-in') || err?.message?.toLowerCase().includes('expired')
+      ? 401
+      : 500);
+  const defaultType =
+    status === 401
+      ? 'authentication_error'
+      : status === 403
+        ? 'permission_error'
+        : status === 429
+          ? 'rate_limit_error'
+          : status === 400 || status === 422
+            ? 'invalid_request_error'
+            : 'server_error';
   sendJson(res, status, {
     error: {
       message: err?.message || 'Internal proxy error',
-      type: status === 401 ? 'authentication_error' : status === 403 ? 'permission_error' : status === 400 ? 'invalid_request_error' : 'server_error',
-      code: status === 401 ? 'auth_error' : null,
+      type: err?.errorType || defaultType,
+      code: err?.errorCode ?? (status === 401 ? 'auth_error' : null),
+      ...(err?.geminiMessage ? { gemini_message: err.geminiMessage } : {}),
     },
   });
 }
@@ -181,6 +196,23 @@ export function createProxyServer({
           host: config.host,
           port: config.port,
           modelsCount: unlocked.length,
+          quota: catalog?.quota || null,
+          tools: {
+            image: catalog?.tools?.image?.enabled ?? false,
+            video: catalog?.tools?.video?.enabled ?? false,
+            music: catalog?.tools?.music?.enabled ?? false,
+          },
+        });
+        return;
+      }
+
+      if (method === 'GET' && (pathname === '/v1/quota' || pathname === '/quota')) {
+        const force = reqUrl.searchParams.get('refresh') === '1';
+        const catalog = (force || !refreshCatalog) && refreshCatalog ? await refreshCatalog() : await getCatalog(true);
+        sendJson(res, 200, {
+          tier: catalog?.tier || 'unknown',
+          updatedAt: catalog?.updatedAt || new Date().toISOString(),
+          quota: catalog?.quota || null,
           tools: {
             image: catalog?.tools?.image?.enabled ?? false,
             video: catalog?.tools?.video?.enabled ?? false,

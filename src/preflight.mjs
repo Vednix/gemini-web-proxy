@@ -11,7 +11,7 @@ loadEnvFiles();
 async function main() {
   const config = loadConfig();
   const nodeMajor = Number(process.versions.node.split('.')[0]);
-  const chromeExe = findChromeExecutable(config.chromePath);
+  const chromeExe = findChromeExecutable(config.chromePath, config.configDir);
   const session = readJsonSafe(config.sessionFile);
   const hasProfile = existsSync(config.profileDir);
 
@@ -25,6 +25,7 @@ async function main() {
     accountReachable: false,
     tier: null,
     unlockedCount: 0,
+    quota: null,
   };
 
   if (checks.sessionOk) {
@@ -34,6 +35,7 @@ async function main() {
       checks.accountReachable = true;
       checks.tier = catalog.tier;
       checks.unlockedCount = catalog.models.filter((m) => m.unlocked !== false).length;
+      checks.quota = catalog.quota || null;
     } catch (err) {
       checks.accountError = err.message;
     }

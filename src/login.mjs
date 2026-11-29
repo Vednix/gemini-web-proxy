@@ -1,21 +1,36 @@
 #!/usr/bin/env node
-import { interactiveSignIn, refreshSessionFromProfile } from './lib/browser-signin.mjs';
+import {
+  exportSessionBundle,
+  importSessionBundle,
+  interactiveSignIn,
+  refreshSessionFromProfile,
+} from './lib/browser-signin.mjs';
 import { loadConfig, readJsonSafe } from './lib/config.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
 
 loadEnvFiles();
 
+function readFlagValue(argv, flag) {
+  const idx = argv.indexOf(flag);
+  return idx >= 0 ? argv[idx + 1] || '' : '';
+}
+
 async function main() {
-  const args = new Set(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const args = new Set(argv);
   const config = loadConfig();
 
   if (args.has('--help') || args.has('-h')) {
-    console.log(`Usage: gemini-web-login [--refresh | --status]
+    console.log(`Usage: gemini-web-login [--refresh | --status | --vnc [--vnc-port 5999] | --export <file> | --import <file>]
 
 Options:
-  (default)   Launch visible browser window to sign into gemini.google.com
-  --refresh   Refresh session cookies and account model catalog from saved profile
-  --status    Print sanitized session & model catalog status`);
+  (default)        Launch isolated Chrome for interactive sign-in (auto-uses Xvnc on headless Linux)
+  --vnc            Force headless Xvnc/Xvfb display sign-in for SSH servers
+  --vnc-port N     Localhost VNC port (default: 5999)
+  --refresh        Refresh session cookies, model catalog, and quotas from saved browser profile
+  --status         Print sanitized session, quota, and unlocked model status
+  --export <file>  Export portable session bundle (0600) for another machine
+  --import <file>  Import session bundle, validate live account status, and populate models cache`);
     return;
   }
 
@@ -30,6 +45,7 @@ Options:
           sessionUpdatedAt: session?.updatedAt || null,
           cookieCount: session?.cookies?.length || 0,
           tier: catalog?.tier || null,
+          quota: catalog?.quota || null,
           unlockedModels: unlocked.map((m) => m.id),
           tools: catalog?.tools
             ? {
@@ -46,9 +62,39 @@ Options:
     return;
   }
 
+  if (args.has('--export')) {
+    const outPath = readFlagValue(argv, '--export');
+    if (!outPath) throw new Error('Specify an output file path after --export');
+    const savedTo = exportSessionBundle(config, outPath);
+    console.log(JSON.stringify({ ok: true, exportedTo: savedTo }, null, 2));
+    return;
+  }
+
+  if (args.has('--import')) {
+    const inPath = readFlagValue(argv, '--import');
+    if (!inPath) throw new Error('Specify an input file path after --import');
+    const imported = await importSessionBundle(config, inPath);
+    const unlocked = imported.catalog.models.filter((m) => m.unlocked !== false);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          tier: imported.catalog.tier,
+          cookieCount: imported.cookieCount,
+          unlockedModels: unlocked.map((m) => m.id),
+          quota: imported.catalog.quota || null,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  const vncPort = Number(readFlagValue(argv, '--vnc-port')) || 5999;
   const result = args.has('--refresh')
     ? await refreshSessionFromProfile(config)
-    : await interactiveSignIn(config);
+    : await interactiveSignIn(config, { vnc: args.has('--vnc'), vncPort });
 
   const unlocked = result.catalog.models.filter((m) => m.unlocked !== false);
   console.log(
@@ -59,6 +105,7 @@ Options:
         cookieCount: result.cookieCount,
         unlockedModelCount: unlocked.length,
         unlockedModels: unlocked.map((m) => m.id),
+        quota: result.catalog.quota || null,
         mediaTools: {
           image: result.catalog.tools.image.enabled,
           video: result.catalog.tools.video.enabled,

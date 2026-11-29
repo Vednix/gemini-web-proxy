@@ -5,6 +5,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKIP_LOGIN=0
 SKIP_SYNC=0
 INSTALL_SERVICE=0
+INSTALL_DEPS=0
+PORTABLE_CHROME=0
 PORT="${GEMINI_WEB_PORT:-3458}"
 
 for arg in "$@"; do
@@ -12,9 +14,30 @@ for arg in "$@"; do
     --skip-login) SKIP_LOGIN=1 ;;
     --skip-sync) SKIP_SYNC=1 ;;
     --service) INSTALL_SERVICE=1 ;;
+    --install-deps) INSTALL_DEPS=1 ;;
+    --portable-chrome) PORTABLE_CHROME=1 ;;
     *) echo "Unknown option: $arg" >&2; exit 1 ;;
   esac
 done
+
+if [ "$INSTALL_DEPS" -eq 1 ] && [ "$(uname -s)" = "Linux" ] && command -v apt-get >/dev/null 2>&1; then
+  echo "==> Installing Debian/Ubuntu Chromium runtime libraries + TigerVNC..."
+  SUDO=""
+  if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+  $SUDO apt-get update
+  $SUDO apt-get install -y \
+    ca-certificates curl unzip \
+    tigervnc-standalone-server \
+    libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 \
+    libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+    libxrandr2 libgbm1 libasound2t64 || \
+  $SUDO apt-get install -y \
+    ca-certificates curl unzip \
+    tigervnc-standalone-server \
+    libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 \
+    libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+    libxrandr2 libgbm1 libasound2
+fi
 
 if ! command -v node >/dev/null 2>&1; then
   echo "Error: Node.js >= 22 is required." >&2
@@ -40,6 +63,11 @@ GEMINI_WEB_PORT=$PORT
 EOF
   chmod 600 "$ENV_FILE"
   echo "Created $ENV_FILE"
+fi
+
+if [ "$PORTABLE_CHROME" -eq 1 ] || ! "$NODE_BIN" "$REPO_ROOT/src/browser.mjs" --path >/dev/null 2>&1; then
+  echo "==> Installing isolated Portable Chrome for Testing..."
+  "$NODE_BIN" "$REPO_ROOT/src/browser.mjs" --install
 fi
 
 if [ "$SKIP_LOGIN" -eq 0 ]; then

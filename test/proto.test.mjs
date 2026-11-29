@@ -35,7 +35,14 @@ test('pbFields and schema getters handle ASCII hex IDs without misparsing', () =
     fieldBytes(2, 2, fieldBytes(1, 2, 'Hello Neon!')),
     fieldBytes(9, 2, fieldBytes(1, 0, 2)),
     fieldBytes(38, 2, fieldBytes(1, 2, fieldBytes(1, 2, 'Thinking step 1'))),
-    fieldBytes(13, 2, fieldBytes(8, 2, 'https://lh3.googleusercontent.com/test-image=s1024')),
+    fieldBytes(
+      13,
+      2,
+      Buffer.concat([
+        fieldBytes(8, 2, 'https://lh3.googleusercontent.com/test-image=s1024'),
+        fieldBytes(6, 2, Buffer.from([0xff, 0xfe, 0x01])),
+      ]),
+    ),
   ]);
   const conv = Buffer.concat([
     fieldBytes(1, 2, 'c_conv1'),

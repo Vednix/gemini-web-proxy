@@ -55,6 +55,17 @@ export const KNOWN_MODELS_FALLBACK = [
     contextWindow: 1_000_000,
     outputLimit: 65_536,
   },
+  {
+    modelId: 'cf41b0e0dd7d53e5',
+    modelNumber: 2,
+    label: '3.5 Flash-Lite',
+    slugBase: 'gemini-3.5-flash-lite',
+    aliases: ['3.5-flash-lite', 'flash-lite'],
+    supportsThinking: false,
+    defaultThinkingCode: null,
+    contextWindow: 32_768,
+    outputLimit: 8_192,
+  },
 ];
 
 const HEX_ID_RE = /^[0-9a-f]{16}$/i;
@@ -273,11 +284,58 @@ export function extractTierLabel(otAQ7b, jSf9Qc, policyInfo) {
   return 'Free / Standard';
 }
 
+export function parseQuotaStatus(jSf9Qc) {
+  const rows = Array.isArray(jSf9Qc?.[1]) ? jSf9Qc[1] : [];
+  if (rows.length === 0) return null;
+
+  const parseWindow = (entry) => {
+    if (!Array.isArray(entry)) return null;
+    const remaining = typeof entry[0] === 'number' ? entry[0] : null;
+    const usedFraction = typeof entry[1] === 'number' ? entry[1] : null;
+    const windowCode = typeof entry[2] === 'number' ? entry[2] : null;
+    const resetPair = Array.isArray(entry[3]?.[0]) ? entry[3][0] : null;
+    const resetSec = typeof resetPair?.[0] === 'number' ? resetPair[0] : null;
+    const total = typeof entry[6] === 'number' ? entry[6] : null;
+    const remainingPercent =
+      remaining != null && total
+        ? Math.round((remaining / total) * 1000) / 10
+        : usedFraction != null
+          ? Math.round((1 - usedFraction) * 1000) / 10
+          : null;
+    return {
+      windowCode,
+      remaining,
+      total,
+      usedFraction,
+      remainingPercent,
+      resetAt: resetSec ? new Date(resetSec * 1000).toISOString() : null,
+    };
+  };
+
+  let fiveHour = null;
+  let weekly = null;
+  for (const row of rows) {
+    const parsed = parseWindow(row);
+    if (!parsed) continue;
+    if (parsed.windowCode === 1) fiveHour = parsed;
+    else if (parsed.windowCode === 2) weekly = parsed;
+  }
+
+  return fiveHour || weekly
+    ? {
+        tierCode: typeof jSf9Qc?.[0] === 'number' ? jSf9Qc[0] : null,
+        fiveHour,
+        weekly,
+      }
+    : null;
+}
+
 export function parseAccountModels(otAQ7b, jSf9Qc = null) {
   const rawEntries = extractModelEntries(otAQ7b);
   const policy = extractPolicyInfo(otAQ7b);
   const tools = extractMediaTools(otAQ7b);
   const tier = extractTierLabel(otAQ7b, jSf9Qc, policy);
+  const quota = parseQuotaStatus(jSf9Qc);
 
   const baseEntries =
     rawEntries.length > 0
@@ -307,8 +365,12 @@ export function parseAccountModels(otAQ7b, jSf9Qc = null) {
       unlocked = numMatch || nameMatch;
     }
 
-    const isAuto = base.modelNumber === 6 || /auto/i.test(base.label);
-    if (isAuto) {
+    const isSingleMode =
+      base.modelNumber === 6 ||
+      base.modelNumber === 2 ||
+      known?.supportsThinking === false ||
+      /auto|flash-lite/i.test(base.label);
+    if (isSingleMode) {
       models.push({
         id: base.slugBase,
         name: `Gemini ${base.label}`,
@@ -383,6 +445,7 @@ export function parseAccountModels(otAQ7b, jSf9Qc = null) {
     updatedAt: new Date().toISOString(),
     tier,
     policyName: policy.policyName,
+    quota,
     tools,
     models,
   };

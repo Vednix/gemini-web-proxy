@@ -24,6 +24,7 @@ jobs:
       - name: Verify CLI help outputs
         run: |
           node src/login.mjs --help
+          node src/browser.mjs --help
           node src/sync.mjs --help
           node src/mcp-media.mjs --help
           node src/choose-models.mjs --help

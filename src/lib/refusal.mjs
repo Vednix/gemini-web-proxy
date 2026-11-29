@@ -1,0 +1,39 @@
+export function classifyMediaRefusal(turnText, mediaKind = 'image') {
+  const msg = String(turnText || '').trim();
+  const label = mediaKind === 'video' ? 'video' : 'image';
+
+  if (/reached your limit|usage limit|quota|try again later|too many requests|atingiu o limite|limite de uso/i.test(msg)) {
+    const err = new Error(
+      `Gemini ${label} generation quota reached.${msg ? ` Gemini response: ${msg.slice(0, 400)}` : ''}`,
+    );
+    err.statusCode = 429;
+    err.errorType = 'rate_limit_error';
+    err.errorCode = 'usage_limit_exceeded';
+    err.geminiMessage = msg;
+    return err;
+  }
+
+  if (
+    /cannot (generate|create|produce|fulfill|depict)|can't (generate|create|produce|help with|depict)|unable to (generate|create|produce)|against .*polic|safety guidelines|content policy|\bnsfw\b|sexually explicit|inappropriate|violat(es|ing)|não posso (gerar|criar|produzir)|diretrizes de segurança/i.test(
+      msg,
+    )
+  ) {
+    const err = new Error(
+      `Gemini refused ${label} generation due to content safety policy.${msg ? ` Reason: ${msg.slice(0, 400)}` : ''}`,
+    );
+    err.statusCode = 400;
+    err.errorType = `${label}_generation_user_error`;
+    err.errorCode = 'content_policy_violation';
+    err.geminiMessage = msg;
+    return err;
+  }
+
+  const err = new Error(
+    `Gemini returned no ${label} assets.${msg ? ` Model response: ${msg.slice(0, 400)}` : ''}`,
+  );
+  err.statusCode = 422;
+  err.errorType = 'invalid_request_error';
+  err.errorCode = 'no_media_generated';
+  err.geminiMessage = msg || `Model returned no ${label} assets.`;
+  return err;
+}

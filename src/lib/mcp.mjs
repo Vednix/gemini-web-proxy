@@ -87,7 +87,9 @@ export function proxyJsonRequest({ host = '127.0.0.1', port = 3458, apiKey = '',
             json = { raw: text };
           }
           if ((res.statusCode || 500) >= 400) {
-            reject(new Error(json?.error?.message || `Proxy HTTP ${res.statusCode}`));
+            const codePrefix = json?.error?.code ? `[${json.error.code}] ` : '';
+            const msg = json?.error?.message || `Proxy HTTP ${res.statusCode}`;
+            reject(new Error(`${codePrefix}${msg}`));
           } else {
             resolve(json);
           }
@@ -119,12 +121,27 @@ export function createMcpDispatcher({ callProxy = proxyJsonRequest, config = {} 
 
   async function handleToolCall(name, args = {}) {
     if (name === 'list_media_capabilities') {
-      const [images, videos] = await Promise.all([
+      const [images, videos, quota] = await Promise.all([
         proxyTarget('/v1/images/models', 'GET'),
         proxyTarget('/v1/videos/models', 'GET'),
+        proxyTarget('/v1/quota', 'GET').catch(() => null),
       ]);
       return {
-        content: [{ type: 'text', text: JSON.stringify({ images: images.data, videos: videos.data }, null, 2) }],
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                images: images.data,
+                videos: videos.data,
+                tier: quota?.tier || null,
+                quota: quota?.quota || null,
+              },
+              null,
+              2,
+            ),
+          },
+        ],
       };
     }
 

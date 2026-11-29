@@ -3,6 +3,7 @@ param(
   [switch]$SkipLogin,
   [switch]$SkipSync,
   [switch]$RegisterStartup,
+  [switch]$PortableChrome,
   [int]$Port = 3458
 )
 
@@ -31,6 +32,12 @@ if (-not (Test-Path $envFile)) {
     "GEMINI_WEB_PORT=$Port"
   ) | Set-Content -Path $envFile -Encoding UTF8
   Write-Host "    Created $envFile"
+}
+
+if ($PortableChrome) {
+  Write-Host "==> Installing isolated Portable Chrome for Testing..."
+  & node (Join-Path $RepoRoot "src\browser.mjs") --install
+  if ($LASTEXITCODE -ne 0) { throw "Portable Chrome install failed with exit code $LASTEXITCODE" }
 }
 
 if (-not $SkipLogin) {

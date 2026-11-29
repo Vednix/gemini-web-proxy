@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveModelRequest } from './models.mjs';
+import { classifyMediaRefusal } from './refusal.mjs';
 
 const SIZE_TO_RATIO = {
   '1024x1024': '1:1',
@@ -183,24 +184,31 @@ export async function generateImage({ engine, catalog, mediaStore, body = {}, or
     (u) => !u.includes('.mp4') && !u.includes('video'),
   );
   if (imageUrls.length === 0) {
-    throw new Error(
-      `Gemini returned no image assets.${turn.text ? ` Model message: ${turn.text.slice(0, 300)}` : ''}`,
-    );
+    throw classifyMediaRefusal(turn.text, 'image');
   }
 
   const data = [];
+  let lastDownloadErr = null;
   for (const url of imageUrls) {
-    const downloaded = await downloadBestImage(engine, url);
-    const saved = mediaStore.saveBuffer(downloaded.buffer, downloaded.mimeType, 'img');
-    const localUrl = originBaseUrl ? `${originBaseUrl}/v1/media/${saved.id}` : `/v1/media/${saved.id}`;
-    const item = {
-      url: localUrl,
-      revised_prompt: turn.text || prompt,
-    };
-    if (responseFormat !== 'url') {
-      item.b64_json = downloaded.base64;
+    try {
+      const downloaded = await downloadBestImage(engine, url);
+      const saved = mediaStore.saveBuffer(downloaded.buffer, downloaded.mimeType, 'img');
+      const localUrl = originBaseUrl ? `${originBaseUrl}/v1/media/${saved.id}` : `/v1/media/${saved.id}`;
+      const item = {
+        url: localUrl,
+        revised_prompt: turn.text || prompt,
+      };
+      if (responseFormat !== 'url') {
+        item.b64_json = downloaded.base64;
+      }
+      data.push(item);
+      break;
+    } catch (err) {
+      lastDownloadErr = err;
     }
-    data.push(item);
+  }
+  if (data.length === 0) {
+    throw lastDownloadErr || new Error('Failed to download generated image');
   }
 
   return {
@@ -272,24 +280,31 @@ export async function editImage({ engine, catalog, mediaStore, fields = {}, file
       (u) => !u.includes('.mp4') && !u.includes('video'),
     );
     if (imageUrls.length === 0) {
-      throw new Error(
-        `Gemini returned no edited image.${turn.text ? ` Model message: ${turn.text.slice(0, 300)}` : ''}`,
-      );
+      throw classifyMediaRefusal(turn.text, 'image');
     }
 
     const data = [];
+    let lastDownloadErr = null;
     for (const url of imageUrls) {
-      const downloaded = await downloadBestImage(engine, url);
-      const saved = mediaStore.saveBuffer(downloaded.buffer, downloaded.mimeType, 'img');
-      const localUrl = originBaseUrl ? `${originBaseUrl}/v1/media/${saved.id}` : `/v1/media/${saved.id}`;
-      const item = {
-        url: localUrl,
-        revised_prompt: turn.text || prompt,
-      };
-      if (responseFormat !== 'url') {
-        item.b64_json = downloaded.base64;
+      try {
+        const downloaded = await downloadBestImage(engine, url);
+        const saved = mediaStore.saveBuffer(downloaded.buffer, downloaded.mimeType, 'img');
+        const localUrl = originBaseUrl ? `${originBaseUrl}/v1/media/${saved.id}` : `/v1/media/${saved.id}`;
+        const item = {
+          url: localUrl,
+          revised_prompt: turn.text || prompt,
+        };
+        if (responseFormat !== 'url') {
+          item.b64_json = downloaded.base64;
+        }
+        data.push(item);
+        break;
+      } catch (err) {
+        lastDownloadErr = err;
       }
-      data.push(item);
+    }
+    if (data.length === 0) {
+      throw lastDownloadErr || new Error('Failed to download edited image');
     }
 
     return {

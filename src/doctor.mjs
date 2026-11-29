@@ -6,6 +6,7 @@ import { fetchAccountStatus } from './lib/http.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
 import { configDrift, describeDrift } from './lib/model-filter.mjs';
 import { parseAccountModels } from './lib/models.mjs';
+import { findInstalledPortableChrome } from './lib/portable-chrome.mjs';
 
 loadEnvFiles();
 
@@ -23,7 +24,8 @@ async function checkLocalProxy(config) {
 async function main() {
   const args = new Set(process.argv.slice(2));
   const config = loadConfig();
-  const chromeExe = findChromeExecutable(config.chromePath);
+  const portableChrome = findInstalledPortableChrome(config.configDir);
+  const chromeExe = findChromeExecutable(config.chromePath, config.configDir);
   const session = readJsonSafe(config.sessionFile);
   const cachedCatalog = readJsonSafe(config.modelsCacheFile);
   const openCodeConfig = readJsonSafe(config.openCodeConfigPath);
@@ -54,6 +56,7 @@ async function main() {
     node: process.versions.node,
     chromeFound: Boolean(chromeExe),
     chromePath: chromeExe || null,
+    portableChromeInstalled: Boolean(portableChrome),
     configDir: config.configDir,
     profileExists: existsSync(config.profileDir),
     session: {
@@ -65,6 +68,7 @@ async function main() {
     },
     account: {
       tier: liveTier,
+      quota: activeCatalog?.quota || null,
       unlockedModels: (activeCatalog?.models || []).filter((m) => m.unlocked !== false).map((m) => m.id),
       tools: activeCatalog?.tools
         ? {

@@ -146,9 +146,35 @@ export function pbDecode(buf, depth = 0) {
 }
 
 function collectMediaUrls(buf, outSet, depth = 0) {
-  if (!buf || buf.length === 0 || depth > 8) return;
+  if (!buf || buf.length === 0 || depth > 10) return;
+
+  let parsedChildren = null;
+  try {
+    const fields = pbFields(buf);
+    if (fields.size > 0) {
+      parsedChildren = fields;
+    }
+  } catch {
+    parsedChildren = null;
+  }
+
+  if (parsedChildren) {
+    let hadLengthField = false;
+    for (const entries of parsedChildren.values()) {
+      for (const entry of entries) {
+        if (entry.wt === 2) {
+          hadLengthField = true;
+          collectMediaUrls(entry.val, outSet, depth + 1);
+        }
+      }
+    }
+    if (hadLengthField) return;
+  }
+
+  // Leaf string buffer: extract strictly ASCII-safe URLs cleanly bounded by field length
+  if (!isPrintableUtf8(buf)) return;
   const str = buf.toString('utf8');
-  for (const match of str.matchAll(/https:\/\/[^\s"'<>\\\x00-\x1f]+/g)) {
+  for (const match of str.matchAll(/https:\/\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]+/g)) {
     const url = match[0];
     if (
       url.includes('googleusercontent.com') ||
@@ -158,18 +184,6 @@ function collectMediaUrls(buf, outSet, depth = 0) {
     ) {
       outSet.add(url);
     }
-  }
-  try {
-    const nested = pbFields(buf);
-    for (const entries of nested.values()) {
-      for (const entry of entries) {
-        if (entry.wt === 2) {
-          collectMediaUrls(entry.val, outSet, depth + 1);
-        }
-      }
-    }
-  } catch {
-    // Non-message string leaf
   }
 }
 

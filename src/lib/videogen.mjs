@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveModelRequest } from './models.mjs';
+import { classifyMediaRefusal } from './refusal.mjs';
 
 export function listVideoModels(catalog) {
   const enabled = catalog?.tools?.video?.enabled === true;
@@ -78,9 +79,7 @@ export async function generateVideo({ engine, catalog, mediaStore, body = {}, or
 
     const videoUrls = turn.mediaUrls || [];
     if (videoUrls.length === 0) {
-      throw new Error(
-        `Gemini returned no video assets.${turn.text ? ` Model message: ${turn.text.slice(0, 300)}` : ''}`,
-      );
+      throw classifyMediaRefusal(turn.text, 'video');
     }
 
     const data = [];
