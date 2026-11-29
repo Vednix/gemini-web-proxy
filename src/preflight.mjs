@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
 import { findChromeExecutable } from './lib/browser-signin.mjs';
-import { loadConfig, readJsonSafe } from './lib/config.mjs';
+import { loadConfig, parseCliOverrides, readJsonSafe } from './lib/config.mjs';
 import { fetchAccountStatus } from './lib/http.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
 import { parseAccountModels } from './lib/models.mjs';
@@ -9,7 +9,7 @@ import { parseAccountModels } from './lib/models.mjs';
 loadEnvFiles();
 
 async function main() {
-  const config = loadConfig();
+  const config = loadConfig(process.env, parseCliOverrides(process.argv.slice(2)));
   const nodeMajor = Number(process.versions.node.split('.')[0]);
   const chromeExe = findChromeExecutable(config.chromePath, config.configDir);
   const session = readJsonSafe(config.sessionFile);

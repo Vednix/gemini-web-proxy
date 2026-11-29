@@ -17,6 +17,7 @@ import { filterModels, parseSelectionList } from './model-filter.mjs';
 import { resolveModelRequest, toOpenAIModelObject } from './models.mjs';
 import { estimatePromptTokens, estimateTextTokens } from './sanitize.mjs';
 import { readCustomSystemPrompt } from './system-prompt.mjs';
+import { UsageTracker } from './usage-tracker.mjs';
 import { generateVideo, listVideoModels } from './videogen.mjs';
 
 function constantTimeTokenEqual(a, b) {
@@ -38,11 +39,32 @@ function isAuthorized(req, apiKey) {
   return false;
 }
 
-function sendJson(res, statusCode, payload) {
+function quotaHeaders(slot, catalog) {
+  const headers = {
+    'X-Gemini-Account': slot?.accountId || 'default',
+  };
+  if (catalog?.tier) headers['X-Gemini-Tier'] = catalog.tier;
+  const five = catalog?.quota?.fiveHour || slot?.usageTracker?.state?.latestQuota?.fiveHour;
+  const weekly = catalog?.quota?.weekly || slot?.usageTracker?.state?.latestQuota?.weekly;
+  if (five?.total != null) headers['X-RateLimit-Limit-Requests'] = String(five.total);
+  if (five?.remaining != null) headers['X-RateLimit-Remaining-Requests'] = String(five.remaining);
+  if (five?.resetAt) headers['X-RateLimit-Reset-Requests'] = five.resetAt;
+  if (weekly?.remaining != null) headers['X-Gemini-Weekly-Remaining'] = String(weekly.remaining);
+  return headers;
+}
+
+function applyQuotaHeaders(res, slot, catalog) {
+  for (const [k, v] of Object.entries(quotaHeaders(slot, catalog))) {
+    res.setHeader(k, v);
+  }
+}
+
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
+    ...extraHeaders,
   });
   res.end(body);
 }
@@ -135,22 +157,106 @@ function emitToolCallDeltas(res, { completionId, created, modelId, toolCalls }) 
   }
 }
 
+function buildFallbackPool({ config, engine, getCatalog, refreshCatalog }) {
+  const accountId = config?.accountId || 'default';
+  const usageTracker = new UsageTracker(config?.usageFile || null, accountId);
+  const slot = {
+    accountId,
+    config,
+    engine,
+    usageTracker,
+    catalogCache: null,
+    lastUsedAt: 0,
+    lastQuotaSyncAt: 0,
+    refreshCatalog: async () => {
+      const cat = refreshCatalog ? await refreshCatalog() : await getCatalog(true);
+      slot.catalogCache = cat;
+      slot.lastQuotaSyncAt = Date.now();
+      usageTracker.recordQuotaSnapshot(cat?.quota || null, cat?.tier || null);
+      return cat;
+    },
+    getCatalog: async (fetchIfMissing = true) => {
+      const cat = await getCatalog(fetchIfMissing);
+      if (cat) {
+        slot.catalogCache = cat;
+        usageTracker.recordQuotaSnapshot(cat?.quota || null, cat?.tier || null);
+      }
+      return cat;
+    },
+  };
+
+  return {
+    getDefaultSlot: () => slot,
+    getSlot: (id) => (id === accountId || !id ? slot : null),
+    getAllSlots: () => [slot],
+    acquireSlot: async ({ requestedAccount = '', modelField = '' } = {}) => {
+      if (requestedAccount && requestedAccount !== accountId) {
+        const err = new Error(`Unknown Gemini account "${requestedAccount}". Configured accounts: ${accountId}`);
+        err.statusCode = 404;
+        err.errorCode = 'unknown_account';
+        throw err;
+      }
+      slot.lastUsedAt = Date.now();
+      const cleanModel = modelField?.startsWith(`${accountId}/`)
+        ? modelField.slice(accountId.length + 1)
+        : modelField;
+      return { slot, cleanModel };
+    },
+    listAccountsSummary: async () => {
+      const cat = await slot.getCatalog(false);
+      const session = config?.sessionFile ? readJsonSafe(config.sessionFile) : null;
+      const unlocked = (cat?.models || []).filter((m) => m.unlocked !== false);
+      const usage = usageTracker.getSummary();
+      return [
+        {
+          accountId,
+          authenticated: Boolean(session?.cookies?.length),
+          sessionUpdatedAt: session?.updatedAt || null,
+          tier: cat?.tier || usage.tier || null,
+          engineRunning: Boolean(engine?.started),
+          unlockedModelsCount: unlocked.length,
+          quota: cat?.quota || usage.latestQuota || null,
+          usageTotals: usage.totals,
+        },
+      ];
+    },
+  };
+}
+
+function scheduleQuotaRefresh(slot) {
+  if (!slot?.refreshCatalog) return;
+  if (Date.now() - (slot.lastQuotaSyncAt || 0) < 45000) return;
+  slot.lastQuotaSyncAt = Date.now();
+  void slot.refreshCatalog().catch(() => {});
+}
+
 export function createProxyServer({
   config,
-  engine,
-  getCatalog,
-  refreshCatalog,
+  accountPool = null,
+  engine = null,
+  getCatalog = null,
+  refreshCatalog = null,
   mediaStore,
   logger = createLogger('proxy', config?.debug),
 }) {
+  const pool =
+    accountPool ||
+    buildFallbackPool({
+      config,
+      engine,
+      getCatalog,
+      refreshCatalog,
+    });
+
   const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || `${config.host}:${config.port}`}`);
     const pathname = reqUrl.pathname;
     const method = req.method || 'GET';
     const originBaseUrl = `http://${req.headers.host || `${config.host}:${config.port}`}`;
+    const headerAccount = String(req.headers['x-gemini-account'] || reqUrl.searchParams.get('account') || '').trim();
 
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, x-api-key');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, x-api-key, X-Gemini-Account');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
 
     if (method === 'OPTIONS') {
@@ -159,7 +265,6 @@ export function createProxyServer({
       return;
     }
 
-    // Media URLs can be fetched without bearer auth in browser/image previews if unauthenticated, or with key
     if (method === 'GET' && pathname.startsWith('/v1/media/')) {
       const id = decodeURIComponent(pathname.slice('/v1/media/'.length));
       const media = mediaStore?.readMedia(id);
@@ -185,18 +290,24 @@ export function createProxyServer({
 
     try {
       if (method === 'GET' && pathname === '/health') {
-        const catalog = await getCatalog(false);
-        const session = readJsonSafe(config.sessionFile);
+        const slot = headerAccount ? (pool.getSlot(headerAccount) || pool.getDefaultSlot()) : pool.getDefaultSlot();
+        const catalog = await slot.getCatalog(false);
+        const session = slot.config?.sessionFile ? readJsonSafe(slot.config.sessionFile) : null;
         const unlocked = (catalog?.models || []).filter((m) => m.unlocked !== false);
+        const allSlots = pool.getAllSlots();
         sendJson(res, 200, {
           ok: true,
+          accountId: slot.accountId,
+          accountsCount: allSlots.length,
+          activeBrowsers: allSlots.filter((s) => s.engine?.started).length,
           authenticated: Boolean(session?.cookies?.length),
           tier: catalog?.tier || 'unknown',
-          engineStarted: Boolean(engine?.started),
+          engineStarted: Boolean(slot.engine?.started),
           host: config.host,
           port: config.port,
           modelsCount: unlocked.length,
-          quota: catalog?.quota || null,
+          quota: catalog?.quota || slot.usageTracker?.state?.latestQuota || null,
+          usage: slot.usageTracker.getSummary().totals,
           tools: {
             image: catalog?.tools?.image?.enabled ?? false,
             video: catalog?.tools?.video?.enabled ?? false,
@@ -206,13 +317,46 @@ export function createProxyServer({
         return;
       }
 
+      if (method === 'GET' && (pathname === '/v1/accounts' || pathname === '/accounts')) {
+        const accounts = await pool.listAccountsSummary();
+        sendJson(res, 200, {
+          object: 'list',
+          maxActiveBrowsers: config.maxActiveBrowsers ?? 2,
+          data: accounts,
+        });
+        return;
+      }
+
+      if (method === 'GET' && (pathname === '/v1/usage' || pathname === '/usage')) {
+        const force = reqUrl.searchParams.get('refresh') === '1';
+        const target = headerAccount ? pool.getSlot(headerAccount) : pool.getDefaultSlot();
+        if (!target) {
+          sendJson(res, 404, { error: { message: `Unknown account "${headerAccount}"`, code: 'unknown_account' } });
+          return;
+        }
+        if (force) {
+          await target.refreshCatalog().catch(() => {});
+        } else {
+          await target.getCatalog(false).catch(() => {});
+        }
+        sendJson(res, 200, target.usageTracker.getSummary());
+        return;
+      }
+
       if (method === 'GET' && (pathname === '/v1/quota' || pathname === '/quota')) {
         const force = reqUrl.searchParams.get('refresh') === '1';
-        const catalog = (force || !refreshCatalog) && refreshCatalog ? await refreshCatalog() : await getCatalog(true);
+        const target = headerAccount ? pool.getSlot(headerAccount) : pool.getDefaultSlot();
+        if (!target) {
+          sendJson(res, 404, { error: { message: `Unknown account "${headerAccount}"`, code: 'unknown_account' } });
+          return;
+        }
+        const catalog = force ? await target.refreshCatalog() : await target.getCatalog(true);
         sendJson(res, 200, {
+          accountId: target.accountId,
           tier: catalog?.tier || 'unknown',
           updatedAt: catalog?.updatedAt || new Date().toISOString(),
-          quota: catalog?.quota || null,
+          quota: catalog?.quota || target.usageTracker?.state?.latestQuota || null,
+          usageTotals: target.usageTracker.getSummary().totals,
           tools: {
             image: catalog?.tools?.image?.enabled ?? false,
             video: catalog?.tools?.video?.enabled ?? false,
@@ -225,7 +369,8 @@ export function createProxyServer({
       if (method === 'GET' && (pathname === '/v1/models' || pathname === '/models')) {
         const force = reqUrl.searchParams.get('refresh') === '1';
         const showAll = reqUrl.searchParams.get('all') === '1';
-        const catalog = force && refreshCatalog ? await refreshCatalog() : await getCatalog(true);
+        const target = headerAccount ? pool.getSlot(headerAccount) : pool.getDefaultSlot();
+        const catalog = force ? await target.refreshCatalog() : await target.getCatalog(true);
         const selected = !showAll
           ? parseSelectionList(readJsonSafe(`${config.configDir}/selected-models.json`))
           : [];
@@ -238,58 +383,147 @@ export function createProxyServer({
       }
 
       if (method === 'GET' && pathname === '/v1/images/models') {
-        const catalog = await getCatalog(true);
+        const target = headerAccount ? pool.getSlot(headerAccount) : pool.getDefaultSlot();
+        const catalog = await target.getCatalog(true);
         sendJson(res, 200, listImageModels(catalog));
         return;
       }
 
       if (method === 'GET' && pathname === '/v1/videos/models') {
-        const catalog = await getCatalog(true);
+        const target = headerAccount ? pool.getSlot(headerAccount) : pool.getDefaultSlot();
+        const catalog = await target.getCatalog(true);
         sendJson(res, 200, listVideoModels(catalog));
         return;
       }
 
       if (method === 'POST' && pathname === '/v1/images/generations') {
+        const startedAt = Date.now();
         const body = await readJsonBody(req);
-        const catalog = await getCatalog(true);
-        const out = await generateImage({ engine, catalog, mediaStore, body, originBaseUrl });
-        sendJson(res, 200, out);
+        const { slot, cleanModel } = await pool.acquireSlot({
+          requestedAccount: headerAccount || body.account || '',
+          modelField: body.model || '',
+        });
+        if (cleanModel) body.model = cleanModel;
+        const catalog = await slot.getCatalog(true);
+        try {
+          const out = await generateImage({ engine: slot.engine, catalog, mediaStore, body, originBaseUrl });
+          slot.usageTracker.recordRequest({
+            endpoint: '/v1/images/generations',
+            model: out.gemini_web?.served_model || body.model || 'gemini-image',
+            status: 200,
+            durationMs: Date.now() - startedAt,
+          });
+          scheduleQuotaRefresh(slot);
+          sendJson(res, 200, out, quotaHeaders(slot, catalog));
+        } catch (err) {
+          slot.usageTracker.recordRequest({
+            endpoint: '/v1/images/generations',
+            model: body.model || 'gemini-image',
+            status: Number(err?.statusCode) || 500,
+            durationMs: Date.now() - startedAt,
+            errorCode: err?.errorCode || 'server_error',
+          });
+          throw err;
+        }
         return;
       }
 
       if (method === 'POST' && pathname === '/v1/images/edits') {
-        const catalog = await getCatalog(true);
+        const startedAt = Date.now();
         const ct = String(req.headers['content-type'] || '');
-        let out;
+        let fields = {};
+        let files = [];
+        let body = null;
         if (ct.toLowerCase().includes('multipart/form-data')) {
           const buf = await readBodyBuffer(req);
-          const { fields, files } = parseMultipartFormData(ct, buf);
-          out = await editImage({ engine, catalog, mediaStore, fields, files, originBaseUrl });
+          ({ fields, files } = parseMultipartFormData(ct, buf));
         } else {
-          const body = await readJsonBody(req);
-          out = await editImage({ engine, catalog, mediaStore, body, originBaseUrl });
+          body = await readJsonBody(req);
         }
-        sendJson(res, 200, out);
+        const params = body || fields;
+        const { slot, cleanModel } = await pool.acquireSlot({
+          requestedAccount: headerAccount || params.account || '',
+          modelField: params.model || '',
+        });
+        if (cleanModel) params.model = cleanModel;
+        const catalog = await slot.getCatalog(true);
+        try {
+          const out = await editImage({
+            engine: slot.engine,
+            catalog,
+            mediaStore,
+            fields,
+            files,
+            body,
+            originBaseUrl,
+          });
+          slot.usageTracker.recordRequest({
+            endpoint: '/v1/images/edits',
+            model: params.model || 'gemini-image',
+            status: 200,
+            durationMs: Date.now() - startedAt,
+          });
+          scheduleQuotaRefresh(slot);
+          sendJson(res, 200, out, quotaHeaders(slot, catalog));
+        } catch (err) {
+          slot.usageTracker.recordRequest({
+            endpoint: '/v1/images/edits',
+            model: params.model || 'gemini-image',
+            status: Number(err?.statusCode) || 500,
+            durationMs: Date.now() - startedAt,
+            errorCode: err?.errorCode || 'server_error',
+          });
+          throw err;
+        }
         return;
       }
 
       if (method === 'POST' && pathname === '/v1/videos/generations') {
+        const startedAt = Date.now();
         const body = await readJsonBody(req);
-        const catalog = await getCatalog(true);
-        const out = await generateVideo({ engine, catalog, mediaStore, body, originBaseUrl });
-        sendJson(res, 200, out);
+        const { slot, cleanModel } = await pool.acquireSlot({
+          requestedAccount: headerAccount || body.account || '',
+          modelField: body.model || '',
+        });
+        if (cleanModel) body.model = cleanModel;
+        const catalog = await slot.getCatalog(true);
+        try {
+          const out = await generateVideo({ engine: slot.engine, catalog, mediaStore, body, originBaseUrl });
+          slot.usageTracker.recordRequest({
+            endpoint: '/v1/videos/generations',
+            model: out.gemini_web?.served_model || body.model || 'gemini-video',
+            status: 200,
+            durationMs: Date.now() - startedAt,
+          });
+          scheduleQuotaRefresh(slot);
+          sendJson(res, 200, out, quotaHeaders(slot, catalog));
+        } catch (err) {
+          slot.usageTracker.recordRequest({
+            endpoint: '/v1/videos/generations',
+            model: body.model || 'gemini-video',
+            status: Number(err?.statusCode) || 500,
+            durationMs: Date.now() - startedAt,
+            errorCode: err?.errorCode || 'server_error',
+          });
+          throw err;
+        }
         return;
       }
 
       if (method === 'POST' && (pathname === '/v1/chat/completions' || pathname === '/chat/completions')) {
+        const startedAt = Date.now();
         const body = await readJsonBody(req);
-        const catalog = await getCatalog(true);
-        const resolvedModel = resolveModelRequest(catalog, body.model, body);
+        const { slot, cleanModel } = await pool.acquireSlot({
+          requestedAccount: headerAccount || body.account || '',
+          modelField: body.model || '',
+        });
+        const catalog = await slot.getCatalog(true);
+        const resolvedModel = resolveModelRequest(catalog, cleanModel, body);
         const customSystemPrompt = readCustomSystemPrompt(config);
         const stream = Boolean(body.stream);
         const completionId = `chatcmpl_${crypto.randomBytes(12).toString('hex')}`;
         const created = Math.floor(Date.now() / 1000);
-        const modelLabel = resolvedModel?.id || body.model || 'gemini-4-hydrogen-medium';
+        const modelLabel = resolvedModel?.id || cleanModel || 'gemini-4-hydrogen-medium';
 
         const abortController = new AbortController();
         req.on('close', () => {
@@ -309,6 +543,7 @@ export function createProxyServer({
           const promptTokens = estimatePromptTokens(body.messages || []);
 
           if (stream) {
+            applyQuotaHeaders(res, slot, catalog);
             res.writeHead(200, {
               'Content-Type': 'text/event-stream; charset=utf-8',
               'Cache-Control': 'no-cache',
@@ -329,7 +564,7 @@ export function createProxyServer({
             }, 10000);
 
             try {
-              const turn1 = await engine.generateTurn({
+              const turn1 = await slot.engine.generateTurn({
                 model: resolvedModel,
                 prompt,
                 attachments: staged.attachments,
@@ -365,7 +600,7 @@ export function createProxyServer({
               if (parsed.needsRetry && !abortController.signal.aborted) {
                 logger.warn(`Retrying turn for ${modelLabel}: ${parsed.retryHint}`);
                 const retryPrompt = `${prompt}\n\n[CORRECTION REQUIRED]\n${parsed.retryHint}`;
-                const turn2 = await engine.generateTurn({
+                const turn2 = await slot.engine.generateTurn({
                   model: resolvedModel,
                   prompt: retryPrompt,
                   attachments: staged.attachments,
@@ -398,6 +633,22 @@ export function createProxyServer({
                 parsed = parseEmulatedResponse(finalText, activeTools, body.tool_choice);
               }
 
+              const textToks = estimateTextTokens(finalText);
+              const reasonToks = estimateTextTokens(totalThoughts);
+              const completionTokens = textToks + reasonToks;
+
+              slot.usageTracker.recordRequest({
+                endpoint: '/v1/chat/completions',
+                model: modelLabel,
+                status: 200,
+                durationMs: Date.now() - startedAt,
+                promptTokens,
+                completionTokens,
+                reasoningTokens: reasonToks,
+                isToolCall: parsed.toolCalls.length > 0,
+              });
+              scheduleQuotaRefresh(slot);
+
               if (!res.writableEnded) {
                 if (hasTools) {
                   if (parsed.content) {
@@ -419,7 +670,6 @@ export function createProxyServer({
                   }
                 }
 
-                const completionTokens = estimateTextTokens(finalText) + estimateTextTokens(totalThoughts);
                 writeSseChunk(res, {
                   id: completionId,
                   object: 'chat.completion.chunk',
@@ -446,6 +696,16 @@ export function createProxyServer({
                 res.write('data: [DONE]\n\n');
                 res.end();
               }
+            } catch (err) {
+              slot.usageTracker.recordRequest({
+                endpoint: '/v1/chat/completions',
+                model: modelLabel,
+                status: Number(err?.statusCode) || 500,
+                durationMs: Date.now() - startedAt,
+                promptTokens,
+                errorCode: err?.errorCode || 'stream_error',
+              });
+              throw err;
             } finally {
               clearInterval(keepaliveTimer);
             }
@@ -453,7 +713,7 @@ export function createProxyServer({
           }
 
           // Non-streaming completion
-          let turn = await engine.generateTurn({
+          let turn = await slot.engine.generateTurn({
             model: resolvedModel,
             prompt,
             attachments: staged.attachments,
@@ -465,7 +725,7 @@ export function createProxyServer({
           if (parsed.needsRetry && !abortController.signal.aborted) {
             logger.warn(`Retrying non-streaming turn for ${modelLabel}: ${parsed.retryHint}`);
             const retryPrompt = `${prompt}\n\n[CORRECTION REQUIRED]\n${parsed.retryHint}`;
-            turn = await engine.generateTurn({
+            turn = await slot.engine.generateTurn({
               model: resolvedModel,
               prompt: retryPrompt,
               attachments: staged.attachments,
@@ -475,7 +735,22 @@ export function createProxyServer({
             parsed = parseEmulatedResponse(turn.text, activeTools, body.tool_choice);
           }
 
-          const completionTokens = estimateTextTokens(turn.text) + estimateTextTokens(turn.thoughts);
+          const textToks = estimateTextTokens(turn.text);
+          const reasonToks = estimateTextTokens(turn.thoughts);
+          const completionTokens = textToks + reasonToks;
+
+          slot.usageTracker.recordRequest({
+            endpoint: '/v1/chat/completions',
+            model: modelLabel,
+            status: 200,
+            durationMs: Date.now() - startedAt,
+            promptTokens,
+            completionTokens,
+            reasoningTokens: reasonToks,
+            isToolCall: parsed.toolCalls.length > 0,
+          });
+          scheduleQuotaRefresh(slot);
+
           const message = {
             role: 'assistant',
             content: parsed.content,
@@ -483,29 +758,35 @@ export function createProxyServer({
           if (turn.thoughts) message.reasoning_content = turn.thoughts;
           if (parsed.toolCalls.length > 0) message.tool_calls = parsed.toolCalls;
 
-          sendJson(res, 200, {
-            id: completionId,
-            object: 'chat.completion',
-            created,
-            model: modelLabel,
-            choices: [
-              {
-                index: 0,
-                message,
-                finish_reason: parsed.finishReason,
+          sendJson(
+            res,
+            200,
+            {
+              id: completionId,
+              object: 'chat.completion',
+              created,
+              model: modelLabel,
+              choices: [
+                {
+                  index: 0,
+                  message,
+                  finish_reason: parsed.finishReason,
+                },
+              ],
+              usage: {
+                prompt_tokens: promptTokens,
+                completion_tokens: completionTokens,
+                total_tokens: promptTokens + completionTokens,
               },
-            ],
-            usage: {
-              prompt_tokens: promptTokens,
-              completion_tokens: completionTokens,
-              total_tokens: promptTokens + completionTokens,
+              gemini_web: {
+                account_id: slot.accountId,
+                served_model: turn.servedModelLabel || resolvedModel?.name || null,
+                served_model_number: turn.servedModelNumber,
+                served_thinking_level: turn.servedThinkingLevel,
+              },
             },
-            gemini_web: {
-              served_model: turn.servedModelLabel || resolvedModel?.name || null,
-              served_model_number: turn.servedModelNumber,
-              served_thinking_level: turn.servedThinkingLevel,
-            },
-          });
+            quotaHeaders(slot, catalog),
+          );
           return;
         } finally {
           staged.cleanup();

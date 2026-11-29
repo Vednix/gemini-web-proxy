@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
 import { findChromeExecutable } from './lib/browser-signin.mjs';
-import { loadConfig, readJsonSafe } from './lib/config.mjs';
+import { loadConfig, parseCliOverrides, readJsonSafe } from './lib/config.mjs';
 import { fetchAccountStatus } from './lib/http.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
 import { configDrift, describeDrift } from './lib/model-filter.mjs';
@@ -22,8 +22,9 @@ async function checkLocalProxy(config) {
 }
 
 async function main() {
-  const args = new Set(process.argv.slice(2));
-  const config = loadConfig();
+  const argv = process.argv.slice(2);
+  const args = new Set(argv);
+  const config = loadConfig(process.env, parseCliOverrides(argv));
   const portableChrome = findInstalledPortableChrome(config.configDir);
   const chromeExe = findChromeExecutable(config.chromePath, config.configDir);
   const session = readJsonSafe(config.sessionFile);

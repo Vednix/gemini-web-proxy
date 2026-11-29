@@ -5,6 +5,7 @@ import {
   DBSC_DISABLED_FEATURES,
   extractSessionFromCdp,
   findChromeExecutable,
+  hydrateCookiesToCdp,
   linuxServerFlags,
 } from './browser-signin.mjs';
 import { CdpClient, fetchJsonTargets, waitForDevToolsActivePort } from './cdp.mjs';
@@ -122,6 +123,26 @@ export class BrowserEngine {
     this.queue = Promise.resolve();
     this.activeTurn = null;
     this.closed = false;
+    this.idleTimer = null;
+    this.lastUsedAt = Date.now();
+  }
+
+  _touchIdleTimer() {
+    this.lastUsedAt = Date.now();
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    const idleMs = Number(this.config?.browserIdleMs || 0);
+    if (idleMs > 0 && !this.closed) {
+      this.idleTimer = setTimeout(() => {
+        if (this.started && !this.activeTurn && !this.closed) {
+          this.log.info(`Hibernating idle Chromium for account "${this.config?.accountId || 'default'}"...`);
+          void this.hibernate();
+        }
+      }, idleMs);
+      this.idleTimer.unref?.();
+    }
   }
 
   enqueue(fn) {
@@ -154,10 +175,14 @@ export class BrowserEngine {
       );
     }
     if (!existsSync(this.config.profileDir)) {
-      throw new Error(`Browser profile missing at ${this.config.profileDir}. Run gemini-web-login first.`);
+      const savedSession = readJsonSafe(this.config.sessionFile);
+      if (!savedSession?.cookies?.length) {
+        throw new Error(`Browser profile missing at ${this.config.profileDir}. Run gemini-web-login first.`);
+      }
+      ensurePrivateDir(this.config.profileDir);
+    } else {
+      ensurePrivateDir(this.config.profileDir);
     }
-
-    ensurePrivateDir(this.config.profileDir);
     cleanStaleDevToolsFile(this.config.profileDir);
 
     const args = [
@@ -193,6 +218,21 @@ export class BrowserEngine {
     const devTools = await waitForDevToolsActivePort(this.config.profileDir, this.proc, 25000);
     this.port = devTools.port;
     this.browserCdp = await CdpClient.connect(devTools.wsUrl, 10000);
+
+    // If profile lacks auth cookies (e.g., freshly imported session.json), hydrate them before navigating
+    try {
+      const { cookies: existingCookies } = await this.browserCdp.send('Storage.getCookies');
+      const hasPsid = existingCookies?.some((c) => c.name === '__Secure-1PSID' && c.value);
+      if (!hasPsid) {
+        const savedSession = readJsonSafe(this.config.sessionFile);
+        if (savedSession?.cookies?.length) {
+          this.log.info('Hydrating browser profile cookies from session.json...');
+          await hydrateCookiesToCdp(this.browserCdp, savedSession.cookies);
+        }
+      }
+    } catch (err) {
+      this.log.warn('Cookie hydration check failed:', err.message);
+    }
 
     const targets = await fetchJsonTargets(devTools.port);
     let pageTarget = targets.find((t) => t.type === 'page' && t.url.includes('gemini.google.com'));
@@ -667,20 +707,30 @@ export class BrowserEngine {
         })(${JSON.stringify(urlStr)})`);
       } catch (browserErr) {
         const session = readJsonSafe(this.config.sessionFile);
-        const res = await httpsRequest(urlStr, {
-          method: 'GET',
-          cookies: session?.cookies || [],
-          responseType: 'buffer',
-          timeoutMs: 60000,
-        });
-        if (res.statusCode >= 400) {
-          throw new Error(`Media download failed (${browserErr.message}; Node HTTP ${res.statusCode})`);
-        }
-        return {
-          mimeType: String(res.headers['content-type'] || 'application/octet-stream').split(';')[0].trim(),
-          base64: res.buffer.toString('base64'),
-          size: res.buffer.length,
+        const attemptNodeDownload = async (family) => {
+          const res = await httpsRequest(urlStr, {
+            method: 'GET',
+            cookies: session?.cookies || [],
+            responseType: 'buffer',
+            timeoutMs: 25000,
+            family,
+          });
+          if (res.statusCode >= 400) {
+            throw new Error(`Media download failed (${browserErr.message}; Node HTTP ${res.statusCode})`);
+          }
+          return {
+            mimeType: String(res.headers['content-type'] || 'application/octet-stream').split(';')[0].trim(),
+            base64: res.buffer.toString('base64'),
+            size: res.buffer.length,
+          };
         };
+        try {
+          return await attemptNodeDownload(4);
+        } catch (v4Err) {
+          return await attemptNodeDownload(undefined).catch(() => {
+            throw v4Err;
+          });
+        }
       }
     });
   }
@@ -881,11 +931,20 @@ export class BrowserEngine {
         this._insertPromptAndSend(prompt).catch(fail);
       });
 
+      this._touchIdleTimer();
       return result;
     });
   }
 
+  async hibernate() {
+    await this._teardown();
+  }
+
   async _teardown() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
     this.started = false;
     if (this.pageCdp) {
       this.pageCdp.close();

@@ -6,6 +6,107 @@ export function isHeadlessLinuxEnvironment(env = process.env, platform = process
   return platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY;
 }
 
+export function detectLinuxGuiMode(env = process.env, platform = process.platform) {
+  if (platform !== 'linux') return 'native';
+  const hasDisplay = Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+  const hasSsh = Boolean(env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY);
+  if (hasDisplay && !hasSsh) return 'local-desktop';
+  if (hasDisplay && hasSsh) return 'ssh-x11';
+  return 'headless-ssh';
+}
+
+function defaultAskLine(promptText) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({
+      input: process.stdin,
+      output: process.stderr,
+    });
+    rl.question(promptText, (answer) => {
+      rl.close();
+      resolve(String(answer || '').trim());
+    });
+  });
+}
+
+export async function chooseLinuxSignInTransport({
+  env = process.env,
+  platform = process.platform,
+  forceVnc = false,
+  forceX11 = false,
+  isTTY = Boolean(process.stdin.isTTY && process.stderr.isTTY),
+  askLine = defaultAskLine,
+} = {}) {
+  if (forceVnc && forceX11) {
+    throw new Error('Cannot pass both --vnc and --x11 at the same time.');
+  }
+
+  const guiMode = detectLinuxGuiMode(env, platform);
+
+  if (guiMode === 'native' || guiMode === 'local-desktop') {
+    return {
+      guiMode,
+      transport: forceVnc ? 'vnc' : 'direct',
+    };
+  }
+
+  if (forceVnc) {
+    return { guiMode, transport: 'vnc' };
+  }
+
+  if (forceX11) {
+    if (!env.DISPLAY && !env.WAYLAND_DISPLAY) {
+      throw new Error(
+        [
+          'Cannot use --x11 because DISPLAY / WAYLAND_DISPLAY is not set in this shell.',
+          'Connect with X11 forwarding (e.g. `ssh -X <user>@<server>` or MobaXterm) or use `--vnc` for noVNC.',
+        ].join('\n'),
+      );
+    }
+    return { guiMode, transport: 'x11' };
+  }
+
+  if (guiMode === 'ssh-x11') {
+    if (!isTTY) return { guiMode, transport: 'x11' };
+    process.stderr.write(
+      [
+        '',
+        `SSH X11 forwarding detected (DISPLAY=${env.DISPLAY || env.WAYLAND_DISPLAY}).`,
+        'Choose how to display Chrome for Google Sign-In:',
+        '  [1] X11 window directly on your computer (MobaXterm / ssh -X) [Recommended]',
+        '  [2] Built-in Xvnc + browser noVNC over SSH tunnel',
+      ].join('\n') + '\n',
+    );
+    const ans = (await askLine('Select display method [1/2] (default 1): ')).trim().toLowerCase();
+    return {
+      guiMode,
+      transport: ans === '2' || ans === 'vnc' || ans === 'novnc' ? 'vnc' : 'x11',
+    };
+  }
+
+  // guiMode === 'headless-ssh'
+  if (!isTTY) return { guiMode, transport: 'vnc' };
+  process.stderr.write(
+    [
+      '',
+      'Headless Linux SSH session detected (no DISPLAY / WAYLAND_DISPLAY).',
+      'Choose how to open Chrome for Google Sign-In:',
+      '  [1] Built-in Xvnc + browser noVNC via SSH tunnel (works with PuTTY, Windows Terminal, OpenSSH) [Recommended]',
+      '  [2] Cancel and use SSH X11 forwarding instead (MobaXterm / `ssh -X`)',
+    ].join('\n') + '\n',
+  );
+  const ans = (await askLine('Select display method [1/2] (default 1): ')).trim().toLowerCase();
+  if (ans === '2' || ans === 'x11') {
+    throw new Error(
+      [
+        'X11 sign-in selected, but this SSH shell has no DISPLAY.',
+        'Reconnect with MobaXterm or `ssh -X <user>@<server>` and run:',
+        '  gemini-web-login --x11',
+      ].join('\n'),
+    );
+  }
+  return { guiMode, transport: 'vnc' };
+}
+
 function commandExists(name) {
   if (process.platform === 'win32') return false;
   const res = spawnSync('sh', ['-c', `command -v ${name} >/dev/null 2>&1`]);
@@ -33,11 +134,16 @@ export function buildSshTunnelHint({ vncPort = 5999, noVncPort = null } = {}) {
     `VNC server bound strictly to 127.0.0.1:${vncPort} (localhost-only).`,
     'From your local computer, open an SSH tunnel:',
     `  ssh ${forwards.join(' ')} <user>@<server-ip>`,
-    '',
-    `Then connect any VNC viewer to: localhost:${vncPort}`,
   ];
   if (noVncPort) {
-    lines.push(`Or open in your local browser (noVNC): http://localhost:${noVncPort}/vnc.html`);
+    lines.push(
+      `PuTTY users: Connection -> SSH -> Tunnels -> Source ${noVncPort}, Destination 127.0.0.1:${noVncPort} (Add)`,
+      '',
+      `Open directly in your local browser (no VNC app needed): http://localhost:${noVncPort}/vnc.html?autoconnect=true`,
+      `Or connect any native VNC viewer to: localhost:${vncPort}`,
+    );
+  } else {
+    lines.push('', `Then connect any VNC viewer to: localhost:${vncPort}`);
   }
   lines.push(
     'Complete Google Sign-In inside the Chrome window, wait until https://gemini.google.com/app loads,',
@@ -149,10 +255,14 @@ export async function runHeadlessVncSignIn({
 
     process.stderr.write(buildSshTunnelHint({ vncPort, noVncPort: activeNoVnc }));
 
-    const chromeProc = spawn(chromeExe, chromeArgs, {
-      env: { ...process.env, DISPLAY: display },
-      stdio: 'ignore',
-    });
+    const chromeProc = spawn(
+      chromeExe,
+      ['--window-size=1280,860', '--window-position=0,0', ...chromeArgs],
+      {
+        env: { ...process.env, DISPLAY: display },
+        stdio: 'ignore',
+      },
+    );
 
     await new Promise((resolve, reject) => {
       let rl = null;

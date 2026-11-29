@@ -2,7 +2,7 @@
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, readJsonSafe } from './lib/config.mjs';
+import { loadConfig, parseCliOverrides, readJsonSafe } from './lib/config.mjs';
 import { ensurePrivateDir, writeSecretJson } from './lib/env.mjs';
 import { fetchAccountStatus } from './lib/http.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
@@ -125,7 +125,7 @@ Synchronizes unlocked Gemini Web models and MCP media tools into OpenCode config
     return;
   }
 
-  const config = loadConfig();
+  const config = loadConfig(process.env, parseCliOverrides(process.argv.slice(2)));
   const catalog = await resolveCatalog(config, args.has('--refresh'));
   const selectedIds = args.has('--all')
     ? []

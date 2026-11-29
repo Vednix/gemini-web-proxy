@@ -6,7 +6,12 @@ import {
   resolveCftDownloadUrl,
   resolveCftPlatform,
 } from '../src/lib/portable-chrome.mjs';
-import { buildSshTunnelHint, isHeadlessLinuxEnvironment } from '../src/lib/vnc-login.mjs';
+import {
+  buildSshTunnelHint,
+  chooseLinuxSignInTransport,
+  detectLinuxGuiMode,
+  isHeadlessLinuxEnvironment,
+} from '../src/lib/vnc-login.mjs';
 import { linuxServerFlags } from '../src/lib/browser-signin.mjs';
 import { parseAccountModels } from '../src/lib/models.mjs';
 
@@ -50,10 +55,64 @@ test('vnc-login detects headless Linux and formats SSH tunnel hint', () => {
   assert.match(hint, /http:\/\/localhost:6080\/vnc\.html/);
 });
 
+test('detectLinuxGuiMode and chooseLinuxSignInTransport handle desktop, ssh-x11, and headless-ssh', async () => {
+  assert.equal(detectLinuxGuiMode({}, 'win32'), 'native');
+  assert.equal(detectLinuxGuiMode({ DISPLAY: ':0' }, 'linux'), 'local-desktop');
+  assert.equal(detectLinuxGuiMode({ WAYLAND_DISPLAY: 'wayland-0' }, 'linux'), 'local-desktop');
+  assert.equal(detectLinuxGuiMode({ DISPLAY: 'localhost:10.0', SSH_CONNECTION: '1 2 3 4' }, 'linux'), 'ssh-x11');
+  assert.equal(detectLinuxGuiMode({ SSH_TTY: '/dev/pts/0' }, 'linux'), 'headless-ssh');
+
+  // Direct local desktop without prompts
+  assert.deepEqual(
+    await chooseLinuxSignInTransport({ env: { DISPLAY: ':0' }, platform: 'linux', isTTY: true }),
+    { guiMode: 'local-desktop', transport: 'direct' },
+  );
+
+  // SSH X11 prompt: option 1 -> x11, option 2 -> vnc
+  assert.deepEqual(
+    await chooseLinuxSignInTransport({
+      env: { DISPLAY: 'localhost:10.0', SSH_CLIENT: '10.0.0.2 1234 22' },
+      platform: 'linux',
+      isTTY: true,
+      askLine: async () => '1',
+    }),
+    { guiMode: 'ssh-x11', transport: 'x11' },
+  );
+  assert.deepEqual(
+    await chooseLinuxSignInTransport({
+      env: { DISPLAY: 'localhost:10.0', SSH_CLIENT: '10.0.0.2 1234 22' },
+      platform: 'linux',
+      isTTY: true,
+      askLine: async () => '2',
+    }),
+    { guiMode: 'ssh-x11', transport: 'vnc' },
+  );
+
+  // Headless SSH defaults to vnc, or errors with clear instructions if user picks option 2 / --x11
+  assert.deepEqual(
+    await chooseLinuxSignInTransport({
+      env: { SSH_TTY: '/dev/pts/0' },
+      platform: 'linux',
+      isTTY: false,
+    }),
+    { guiMode: 'headless-ssh', transport: 'vnc' },
+  );
+  await assert.rejects(
+    () =>
+      chooseLinuxSignInTransport({
+        env: { SSH_TTY: '/dev/pts/0' },
+        platform: 'linux',
+        forceX11: true,
+      }),
+    /DISPLAY/,
+  );
+});
+
 test('linuxServerFlags adds --disable-dev-shm-usage and optional --no-sandbox', () => {
   assert.deepEqual(linuxServerFlags('win32', { GEMINI_WEB_NO_SANDBOX: '1' }), []);
   assert.deepEqual(linuxServerFlags('linux', { GEMINI_WEB_NO_SANDBOX: '1' }), [
     '--disable-dev-shm-usage',
+    '--password-store=basic',
     '--no-sandbox',
   ]);
 });

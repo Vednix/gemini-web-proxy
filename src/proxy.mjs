@@ -1,63 +1,27 @@
 #!/usr/bin/env node
-import { BrowserEngine } from './lib/browser-engine.mjs';
-import { loadConfig, readJsonSafe } from './lib/config.mjs';
-import { writeSecretJson } from './lib/env.mjs';
-import { fetchAccountStatus } from './lib/http.mjs';
+import { AccountPool } from './lib/account-pool.mjs';
+import { loadConfig, parseCliOverrides } from './lib/config.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
 import { createLogger } from './lib/log.mjs';
 import { MediaStore } from './lib/media-store.mjs';
-import { parseAccountModels } from './lib/models.mjs';
 import { createProxyServer } from './lib/server.mjs';
 
 loadEnvFiles();
 
 async function main() {
-  const config = loadConfig();
+  const cliOverrides = parseCliOverrides(process.argv.slice(2));
+  const config = loadConfig(process.env, cliOverrides);
   const logger = createLogger('proxy', config.debug);
-  const engine = new BrowserEngine(config, createLogger('browser-engine', config.debug));
   const mediaStore = new MediaStore(config.mediaDir);
 
-  let catalogCache = readJsonSafe(config.modelsCacheFile);
-  let refreshing = null;
-
-  async function refreshCatalog() {
-    if (refreshing) return refreshing;
-    refreshing = (async () => {
-      const session = readJsonSafe(config.sessionFile);
-      if (!session?.cookies?.length) {
-        throw new Error(`No saved Gemini session at ${config.sessionFile}. Run \`gemini-web-login\` first.`);
-      }
-      const status = await fetchAccountStatus(session, 'en');
-      const catalog = parseAccountModels(status.otAQ7b, status.jSf9Qc);
-      writeSecretJson(config.modelsCacheFile, catalog);
-      catalogCache = catalog;
-      return catalog;
-    })().finally(() => {
-      refreshing = null;
-    });
-    return refreshing;
-  }
-
-  async function getCatalog(fetchIfMissing = true) {
-    if (catalogCache?.models?.length) return catalogCache;
-    if (!fetchIfMissing) return catalogCache;
-    return refreshCatalog();
-  }
-
-  // Try warming model catalog from saved session non-fatally at startup
-  try {
-    if (readJsonSafe(config.sessionFile)?.cookies?.length) {
-      await refreshCatalog();
-    }
-  } catch (err) {
-    logger.warn('Startup catalog refresh failed (will retry lazily or on request):', err.message);
-  }
+  const pool = new AccountPool(config, {
+    logger: createLogger('account-pool', config.debug),
+  });
+  await pool.warmupAll();
 
   const server = createProxyServer({
     config,
-    engine,
-    getCatalog,
-    refreshCatalog,
+    accountPool: pool,
     mediaStore,
     logger,
   });
@@ -67,9 +31,10 @@ async function main() {
     server.listen(config.port, config.host, () => resolve());
   });
 
-  const unlockedCount = (catalogCache?.models || []).filter((m) => m.unlocked !== false).length;
+  const summary = await pool.listAccountsSummary();
+  const names = summary.map((a) => `${a.accountId}(${a.tier || 'unverified'})`).join(', ');
   logger.info(
-    `gemini-web-proxy listening on http://${config.host}:${config.port} (tier=${catalogCache?.tier || 'unverified'}, models=${unlockedCount})`,
+    `gemini-web-proxy listening on http://${config.host}:${config.port} [accounts: ${names}]`,
   );
 
   let shuttingDown = false;
@@ -78,7 +43,7 @@ async function main() {
     shuttingDown = true;
     logger.info(`Shutting down on ${signal}...`);
     server.close();
-    await engine.close().catch(() => {});
+    await pool.closeAll().catch(() => {});
     process.exit(0);
   }
 

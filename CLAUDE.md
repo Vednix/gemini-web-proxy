@@ -20,11 +20,13 @@ This repository implements **`gemini-web-proxy`**, a zero-dependency Node.js (`>
 
 ## File Map
 
-- Entrypoints: `src/proxy.mjs`, `src/login.mjs`, `src/browser.mjs`, `src/sync.mjs`, `src/doctor.mjs`, `src/preflight.mjs`, `src/choose-models.mjs`, `src/set-system-prompt.mjs`, `src/mcp-media.mjs`
-- Libraries (`src/lib/`): `env.mjs`, `load-env.mjs`, `config.mjs`, `log.mjs`, `http.mjs`, `proto.mjs`, `models.mjs`, `model-filter.mjs`, `cdp.mjs`, `portable-chrome.mjs`, `vnc-login.mjs`, `browser-signin.mjs`, `browser-engine.mjs`, `sanitize.mjs`, `lenient-json.mjs`, `system-prompt.mjs`, `emulate.mjs`, `refusal.mjs`, `media-store.mjs`, `imagegen.mjs`, `videogen.mjs`, `server.mjs`, `mcp.mjs`
+- Entrypoints: `src/proxy.mjs`, `src/login.mjs`, `src/accounts.mjs`, `src/browser.mjs`, `src/sync.mjs`, `src/doctor.mjs`, `src/preflight.mjs`, `src/choose-models.mjs`, `src/set-system-prompt.mjs`, `src/mcp-media.mjs`
+- Libraries (`src/lib/`): `env.mjs`, `load-env.mjs`, `config.mjs`, `log.mjs`, `http.mjs`, `proto.mjs`, `models.mjs`, `model-filter.mjs`, `cdp.mjs`, `portable-chrome.mjs`, `vnc-login.mjs`, `browser-signin.mjs`, `browser-engine.mjs`, `usage-tracker.mjs`, `account-pool.mjs`, `sanitize.mjs`, `lenient-json.mjs`, `system-prompt.mjs`, `emulate.mjs`, `refusal.mjs`, `media-store.mjs`, `imagegen.mjs`, `videogen.mjs`, `server.mjs`, `mcp.mjs`
 - Tests: `test/*.test.mjs` (offline unit suite) and `test/smoke.mjs` (live end-to-end verification)
 
-## Testing Commands
+## Testing & Multi-Account Invariants
 
 - Offline unit tests (Windows/Linux/macOS): `node --test test/*.test.mjs` (avoid `&&` or `npm test` in restricted Windows PowerShell environments).
-- Live smoke tests (requires signed-in session): `node test/smoke.mjs`
+- Live smoke tests (requires signed-in session): `node test/smoke.mjs`.
+- Multi-account isolation: `accounts/<id>/` stores private `session.json`, `models-cache.json`, `usage.json`, and `browser-profile/`. `AccountPool` enforces `maxActiveBrowsers` LRU hibernation so idle Chromium processes are closed without dropping routes.
+- Linux headless compatibility: always pass `--password-store=basic` and `--disable-dev-shm-usage` (plus `--no-sandbox` when `uid === 0`) so CDP cookie hydration does not stall on GNOME Keyring / D-Bus.

@@ -11,7 +11,7 @@ Unlock whatever Gemini Web tier your signed-in Google account holds — includin
 | Platform | Status | Notes |
 | --- | --- | --- |
 | **Windows 10 / 11 (x64)** | Tested & Verified | End-to-end verified (live SSE streaming, thinking tokens, tool-calling, Vision, Image generation, MCP stdio server). |
-| **Linux (Debian / Ubuntu — Desktop & Headless Server)** | Supported (pending live Debian VM verification) | Supports Portable Chrome for Testing, `--disable-dev-shm-usage`, `--no-sandbox` (when root), and SSH `Xtigervnc` / `Xvfb + x11vnc` interactive sign-in. |
+| **Linux (Debian 12 x86_64 — Desktop & Headless Server)** | Tested & Verified | Live verified end-to-end on headless Debian 12 via native `Xtigervnc` + `noVNC` sign-in (32/32 unit tests + 7/7 live smoke tests passing). Also auto-detects Linux desktop windows and MobaXterm / `ssh -X` X11 forwarding. |
 | **macOS (Apple Silicon & Intel)** | ⚠️ **Not yet tested on macOS hardware** | Portable Chrome (`mac-arm64` / `mac-x64`), XDG paths, and `launchd` `.plist` are implemented but unverified on physical macOS. Feedback & PRs welcome. |
 
 ---
@@ -20,31 +20,38 @@ Unlock whatever Gemini Web tier your signed-in Google account holds — includin
 
 - **Zero Runtime Dependencies**: Pure Node.js (`>= 22.0.0`, ESM `.mjs`), no ChromeDriver, Selenium, Playwright, Puppeteer, or external npm packages.
 - **Dynamic Account & Tier Discovery**: Queries `otAQ7b` and `jSf9Qc` over `node:https` (`maxHeaderSize: 131072`) to detect unlocked models, thinking levels, media tools, and live 5-hour / 7-day rolling quotas (`GET /v1/quota`).
-- **Real Gemini 4 Execution (`processSession`)**: Uses a single persistent headless Chromium instance over Node's native WebSocket CDP to preserve WAA/BotGuard session integrity and stream binary WebChannel Protobuf frames in real time — avoiding the legacy `StreamGenerate` silent downgrade to `3.5 Flash-Lite`.
+- **Usage & Quota Telemetry**: Persists per-account request/token/media/refusal/compute-unit ledgers (`GET /v1/usage`) and emits standard `x-ratelimit-limit`, `x-ratelimit-remaining`, `x-ratelimit-reset`, and `x-gemini-account` response headers.
+- **Multi-User / Multi-Account Pool**: Run isolated accounts either on separate ports (`--account work --port 3459`) or behind one endpoint (`--accounts personal,work`) with `quota-aware` / `round-robin` / `manual` routing (`x-gemini-account` header or `GET /v1/accounts`) and LRU browser hibernation to bound RAM.
+- **Real Gemini 4 Execution (`processSession`)**: Uses a persistent headless Chromium instance over Node's native WebSocket CDP to preserve WAA/BotGuard session integrity and stream binary WebChannel Protobuf frames in real time — avoiding the legacy `StreamGenerate` silent downgrade to `3.5 Flash-Lite`.
 - **Reasoning / Thinking Control**: Exposes explicit `-low`, `-medium`, and `-high` model slugs plus OpenAI `reasoning_effort`, streaming `delta.reasoning_content` live over SSE.
 - **OpenCode Tool-Calling Emulation**: JSON envelope (`status`, `content`, `tool_calls`) with Code-Mode wrapper filtering, history re-serialization, final-turn reminders, lenient JSON repair, JSON Schema validation, and automatic single-turn retry.
 - **Multimodal Vision & Document Uploads**: Stages OpenAI `image_url` (base64 PNG/JPEG/WebP) and `file` / `input_file` (PDFs/documents) cleanly into Gemini's composer uploader.
 - **Image & Video Generation + Media Refusal Handling**: OpenAI `/v1/images/generations`, `/v1/images/edits`, `/v1/images/models`, `/v1/videos/generations`, `/v1/videos/models`, and `/v1/media/:id` with structured OpenAI error codes for policy refusals (`400 content_policy_violation`) and quota exhaustion (`429 usage_limit_exceeded`).
 - **Built-in MCP Media Server**: `gemini-web-mcp` exposes `generate_image`, `edit_image`, `generate_video`, and `list_media_capabilities` over `stdio` JSON-RPC 2.0.
-- **Portable Chrome & Headless Linux `Xvnc` Login**: Automatically downloads isolated Chrome for Testing (`gemini-web-browser --install`) and spins up a localhost-only `Xtigervnc` / `Xvfb + x11vnc` + optional `noVNC` display over SSH when running without `DISPLAY`.
+- **Portable Chrome & Smart Linux Login (`X11` / `noVNC`)**: Downloads isolated Chrome for Testing (`gemini-web-browser --install`) and automatically picks direct desktop windows, MobaXterm / `ssh -X` X11 forwarding (`--x11`), or localhost-only `Xtigervnc` + browser `noVNC` (`--vnc`).
 
 ---
 
 ## Hardware Requirements (Estimated & Measured)
 
-Measured baseline on Windows 11 x64 (`Node v24.16.0` + headless Chromium on `gemini.google.com/app`):
-- **Node.js proxy RSS**: ~65 MB
-- **Headless Chromium process tree**: ~843 MB
-- **Total active idle RAM**: **~908 MB**
-- **Browser profile on SSD (`browser-profile/`)**: ~325 MB (varies with cache growth)
-- **Portable Chrome binary (`chromium/`, if installed)**: ~350–450 MB unpacked
+Measured baselines across real Windows 11 and headless Debian 12 VMs:
 
-| Tier | CPU | RAM | Free SSD Space | Intended Use |
+- **Windows 11 x64** (`Node v24.16.0` + headless Chromium): Node RSS **~65 MB**, Chromium process tree **~843 MB** (~**908 MB total active idle**), mature `browser-profile/` **~325 MB**, Portable Chrome **~350–450 MB**.
+- **Debian 12 x86_64 VPS** (`Node v22.23.5`, 3 vCPU, `2,265 MB RAM` + `975 MB swap`):
+  - Node.js proxy alone (hibernated/idle): **53–66 MB RSS**
+  - Active headless Chromium (`13` processes, summed `ps` RSS including shared libraries): **1,585 MB** after boot (3.7 s) -> **1,616 MB** during generation (7.9 s), fitting comfortably inside `2.2 GB RAM + 975 MB swap`
+  - Disk usage: **`413 MB`** (`chromium/chrome-linux64`), **`49 MB`** (fresh `browser-profile/`), **`< 24 KB`** (`session.json` / `models-cache.json` / `usage.json`), **`512 KB`** (repo) = **`~463 MB` initial footprint**
+
+### Single & Multi-Account Sizing Guide
+
+| Deployment Profile | CPU | RAM (+ Swap on Linux) | Free SSD | Notes |
 | --- | --- | --- | --- | --- |
-| **Minimum** | 2 vCPU (x86_64 or Windows x64) | 2 GB RAM (+ 2 GB swap recommended on Linux VPS) | 2 GB free | Single-turn chat, lightweight OpenCode sessions, headless Linux VM with system or portable Chrome |
-| **Recommended** | 2–4 vCPU cores | 4 GB+ RAM | 4 GB+ free | Sustained `Neon High` reasoning, concurrent tool-calling retries, multimodal PDFs, and image/video caching |
+| **1 Account — Minimum VPS** | 2 vCPU | 2–2.5 GB RAM (+ 2 GB swap) | 2 GB | Single active account, chat/tools/image generation |
+| **1 Account — Recommended** | 2–4 vCPU | 4 GB RAM | 4 GB | Zero swap pressure, sustained `Neon High` reasoning + media cache |
+| **2–4 Accounts (LRU Hibernation)** | 2–3 vCPU | 4 GB RAM | 5 GB | `--accounts a,b,c --max-active-browsers 1` (cold accounts hibernate cleanly at 0 Chromium RAM) |
+| **2–4 Accounts (Zero Cold-Start)** | **4 vCPU** | **8 GB RAM** | 8–10 GB | Keep `--max-active-browsers 3..4` warm simultaneously (~1.2–1.6 GB incremental RAM per warm Chromium instance) |
 
-> **Note**: Linux servers running Docker/LXC containers often mount `/dev/shm` at 64 MB; the proxy automatically passes `--disable-dev-shm-usage` on Linux to prevent Chromium tab crashes.
+> **Note**: Linux servers running Docker/LXC containers often mount `/dev/shm` at 64 MB; the proxy automatically passes `--disable-dev-shm-usage` and `--password-store=basic` on Linux to avoid Chromium crashes and GNOME Keyring stalls.
 
 ---
 
@@ -75,37 +82,59 @@ cd gemini-web-proxy
 node src/proxy.mjs
 ```
 
-### 3. Headless Linux Server (Debian / Ubuntu SSH — No GUI)
+### 3. Linux Server over SSH (MobaXterm X11 vs PuTTY / OpenSSH `noVNC`)
 
-`install.sh --install-deps --portable-chrome` installs headless Chromium shared libraries + `tigervnc-standalone-server` and downloads isolated Chrome for Testing:
+`install.sh --install-deps --portable-chrome` installs Chromium shared libs, `xauth`, `tigervnc-standalone-server`, `novnc`, `python3-websockify`, and Chrome for Testing (`linux64`):
 
 ```bash
 git clone https://github.com/Vednix/gemini-web-proxy.git
 cd gemini-web-proxy
 ./install.sh --install-deps --portable-chrome
+node src/login.mjs
 ```
 
-`gemini-web-login` automatically detects missing `DISPLAY` on Linux and starts a localhost-only VNC session (`127.0.0.1:5999`). From your local laptop, create an SSH tunnel and sign in once:
+`gemini-web-login` detects your Linux display context automatically:
+
+- **Linux Desktop (`DISPLAY` / `WAYLAND_DISPLAY`, non-SSH)**: opens Chrome directly with no extra flags.
+- **MobaXterm / `ssh -X` (`DISPLAY` over SSH)**: prompts whether you want **[1] X11 window directly on your local PC** (or pass `--x11`) or **[2] Xvnc + browser noVNC**.
+- **Headless SSH (PuTTY / Windows Terminal / OpenSSH without X11)**: starts `Xtigervnc` + `noVNC` strictly on `127.0.0.1` (`5999` / `6080`, or pass `--vnc`).
+
+Forward the ports from your workstation and open Chrome right in your local browser:
 
 ```bash
-ssh -L 5999:127.0.0.1:5999 user@your-server-ip
+ssh -L 5999:127.0.0.1:5999 -L 6080:127.0.0.1:6080 user@your-server-ip
+# Then open: http://localhost:6080/vnc.html?autoconnect=true
+# (PuTTY: Connection -> SSH -> Tunnels -> Source 6080, Destination 127.0.0.1:6080 -> Add)
 ```
 
-Connect your VNC viewer to `localhost:5999`, sign into `https://gemini.google.com/app`, and close the Chrome window. The VNC server shuts down automatically and the proxy runs purely headless (`--headless=new`) from then on.
+Sign into `https://gemini.google.com/app`, wait for the chat box to load, then close Chrome or press `ENTER` in SSH. Stage 2 switches to headless mode automatically.
 
-Alternatively, you can sign in on another machine and transfer a portable session bundle:
+> **Important Security Note (`--export` / `--import`)**: Google monitors OS/TLS consistency closely and often **revokes** sessions moved across operating systems (e.g., Windows cookies replayed on Linux). Always sign in natively on the target host via Linux Desktop, `--x11`, or `--vnc`. Use `--export` / `--import` mainly for backups on the same OS.
+
+### 4. Multi-User / Multi-Account Setup
+
+Add isolated named accounts (`<configDir>/accounts/<id>/` with private `session.json`, `browser-profile/`, `models-cache.json`, and `usage.json`):
 
 ```bash
-# On local signed-in machine:
-node src/login.mjs --export session-bundle.json
-
-# On headless server:
-node src/login.mjs --import session-bundle.json
+node src/accounts.mjs --add personal --vnc
+node src/accounts.mjs --add work --vnc
+node src/accounts.mjs --list
 ```
 
-> Note: Sending full interactive chat via `BrowserEngine` requires either the signed-in `browser-profile/` or a one-time VNC login so Chromium holds first-party WAA/BotGuard state.
+Run them in either mode:
 
-### 4. macOS (Untested)
+- **Option A — Dedicated Port per Account (Total Process Isolation)**:
+  ```bash
+  node src/proxy.mjs --account personal --port 3458
+  node src/proxy.mjs --account work --port 3459
+  ```
+- **Option B — Single-Port Shared Pool with LRU Hibernation (RAM-Friendly)**:
+  ```bash
+  node src/proxy.mjs --accounts personal,work --strategy quota-aware --max-active-browsers 1
+  ```
+  Override account per request via HTTP header `x-gemini-account: work` or `?account=work`.
+
+### 5. macOS (Untested)
 
 ```bash
 ./install.sh --portable-chrome
@@ -120,8 +149,9 @@ node src/proxy.mjs
 
 | Command / Script | Description |
 | --- | --- |
-| `node src/proxy.mjs` (`gemini-web`) | Start OpenAI-compatible HTTP proxy on `127.0.0.1:3458` |
-| `node src/login.mjs` (`gemini-web-login`) | Sign into Google Gemini Web (`--vnc`, `--vnc-port N`, `--refresh`, `--status`, `--export <file>`, `--import <file>`) |
+| `node src/proxy.mjs` (`gemini-web`) | Start OpenAI proxy (`--account`, `--accounts`, `--strategy`, `--max-active-browsers`, `--port`) |
+| `node src/login.mjs` (`gemini-web-login`) | Smart sign-in (`--vnc`, `--x11`, `--vnc-port N`, `--refresh`, `--status`, `--export`, `--import`) |
+| `node src/accounts.mjs` (`gemini-web-accounts`) | Manage named accounts (`--list`, `--add <id>`, `--refresh <id>`, `--remove <id>`) |
 | `node src/browser.mjs` (`gemini-web-browser`) | Manage isolated Portable Chrome (`--status`, `--install`, `--force`, `--path`) |
 | `node src/sync.mjs` (`gemini-web-sync`) | Sync unlocked models + `gemini-web-media` MCP into OpenCode (`--refresh`, `--all`, `--no-mcp`, `--dry-run`, `--check`) |
 | `node src/doctor.mjs` (`gemini-web-doctor`) | Inspect Node, Chrome, cookies, tier, live quotas, OpenCode drift, and proxy `/health` |
@@ -134,10 +164,12 @@ node src/proxy.mjs
 
 ## HTTP API Endpoints
 
-- `GET /health` — Service health, tier, unlocked model count, enabled media tools, and cached quota summary
-- `GET /v1/quota` — Refreshes and returns live 5-hour and 7-day rolling usage quotas (`fiveHour`, `weekly`)
+- `GET /health` — Service health, active account(s), tier, unlocked models, media tools, and quota summary
+- `GET /v1/quota` — Refreshes and returns live 5-hour and 7-day rolling quotas (`fiveHour`, `weekly`)
+- `GET /v1/usage` — Returns cumulative usage ledger (requests, tokens, media generations, refusals, compute units used) + live quota
+- `GET /v1/accounts` — Lists all pooled accounts, tiers, quotas, usage totals, and warm/hibernated browser state
 - `GET /v1/models` — OpenAI model list filtered to unlocked models (`?refresh=1`, `?all=1`)
-- `POST /v1/chat/completions` — OpenAI chat completions (SSE & non-streaming, `reasoning_content`, `reasoning_effort`, tool-calling, images, PDFs)
+- `POST /v1/chat/completions` — OpenAI chat completions (SSE & non-streaming, `reasoning_content`, `reasoning_effort`, tool-calling, images, PDFs; returns `x-ratelimit-*` and `x-gemini-account` headers)
 - `GET /v1/images/models` — Supported image capabilities & aspect ratios
 - `POST /v1/images/generations` — Generate images (`b64_json` / local URL)
 - `POST /v1/images/edits` — Edit images (JSON base64 or `multipart/form-data`)
@@ -156,7 +188,12 @@ Optional configuration can be stored in `<configDir>/env` (`%APPDATA%\gemini-web
 | `GEMINI_WEB_HOST` | `127.0.0.1` | Bind host for HTTP proxy |
 | `GEMINI_WEB_PORT` | `3458` | Bind port for HTTP proxy |
 | `GEMINI_WEB_API_KEY` | _(unset)_ | Optional Bearer / `x-api-key` secret verified in constant time |
-| `GEMINI_WEB_CONFIG_DIR` | OS default | Override config, session, profile, and Portable Chrome directory |
+| `GEMINI_WEB_ACCOUNT` | `default` | Active account profile ID (stores data in `accounts/<id>/` when not `default`) |
+| `GEMINI_WEB_ACCOUNTS` | _(unset)_ | Comma-separated pool of accounts served on one port (`default,work`) |
+| `GEMINI_WEB_ACCOUNT_STRATEGY` | `quota-aware` | Pool selection strategy (`quota-aware`, `round-robin`, `manual`) |
+| `GEMINI_WEB_MAX_ACTIVE_BROWSERS` | `1` | Max concurrent Chromium instances kept warm across pooled accounts |
+| `GEMINI_WEB_IDLE_HIBERNATE_MS` | `0` | Optional milliseconds before idling Chromium closes automatically (`0` disables timer) |
+| `GEMINI_WEB_CONFIG_DIR` | OS default | Override base config, session, profile, and Portable Chrome directory |
 | `GEMINI_WEB_CHROME_PATH` | _(auto)_ | Explicit Chrome/Chromium/Edge binary path |
 | `GEMINI_WEB_HEADLESS` | `1` | Set `0` to launch Chromium visibly for debugging |
 | `GEMINI_WEB_TEMP_CHAT` | `1` | Set `0` to persist API turns in Gemini Web chat history |

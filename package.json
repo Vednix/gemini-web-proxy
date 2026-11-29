@@ -14,6 +14,7 @@
   "bin": {
     "gemini-web": "src/proxy.mjs",
     "gemini-web-login": "src/login.mjs",
+    "gemini-web-accounts": "src/accounts.mjs",
     "gemini-web-browser": "src/browser.mjs",
     "gemini-web-sync": "src/sync.mjs",
     "gemini-web-doctor": "src/doctor.mjs",
@@ -25,6 +26,7 @@
   "scripts": {
     "start": "node src/proxy.mjs",
     "login": "node src/login.mjs",
+    "accounts": "node src/accounts.mjs",
     "browser": "node src/browser.mjs",
     "sync": "node src/sync.mjs",
     "doctor": "node src/doctor.mjs",

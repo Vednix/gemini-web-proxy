@@ -169,6 +169,7 @@ async function run() {
     host: '127.0.0.1',
     port: 0,
     mediaDir: tmpMediaDir,
+    usageFile: path.join(tmpMediaDir, 'usage.json'),
     temporaryChat: true,
     requestTimeoutMs: Number(process.env.GEMINI_WEB_TIMEOUT_MS || 90000),
     debug: process.env.GEMINI_WEB_DEBUG === '1',
@@ -231,10 +232,21 @@ async function run() {
         messages: [{ role: 'user', content: 'Reply with only the word HYDROGEN_SMOKE_OK.' }],
       }),
     });
+    const rlRemaining = hydroRes.headers.get('x-ratelimit-remaining-requests');
     const hydro = await readSseResponse(hydroRes);
     assert.match(hydro.content, /HYDROGEN_SMOKE_OK/);
     assert.ok(hydro.events.some((e) => e.done));
-    console.log(`   OK: ${hydro.content.trim()} (${hydro.contentChunks} content SSE chunks)`);
+    console.log(`   OK: ${hydro.content.trim()} (${hydro.contentChunks} SSE chunks, x-ratelimit-remaining=${rlRemaining})`);
+
+    const [quotaJson, usageJson, acctsJson] = await Promise.all([
+      (await fetch(`${baseUrl}/v1/quota`, { headers: authHeaders })).json(),
+      (await fetch(`${baseUrl}/v1/usage`, { headers: authHeaders })).json(),
+      (await fetch(`${baseUrl}/v1/accounts`, { headers: authHeaders })).json(),
+    ]);
+    assert.ok(quotaJson.quota?.fiveHour?.total > 0, 'Expected live 5h quota total');
+    assert.ok(usageJson.totals?.requests >= 1, 'Expected usage tracker to record request');
+    assert.ok(acctsJson.data?.length >= 1, 'Expected at least 1 account in /v1/accounts');
+    console.log(`   OK: 5h=${quotaJson.quota.fiveHour.remaining}/${quotaJson.quota.fiveHour.total}, trackedRequests=${usageJson.totals.requests}`);
 
     console.log('3. Testing SSE reasoning_content on gemini-4-neon-high...');
     const neonRes = await fetch(`${baseUrl}/v1/chat/completions`, {

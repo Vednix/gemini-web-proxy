@@ -1,0 +1,215 @@
+import { BrowserEngine } from './browser-engine.mjs';
+import {
+  listConfiguredAccountIds,
+  readJsonSafe,
+  resolveAccountConfig,
+  sanitizeAccountId,
+} from './config.mjs';
+import { writeSecretJson } from './env.mjs';
+import { fetchAccountStatus } from './http.mjs';
+import { createLogger } from './log.mjs';
+import { parseAccountModels } from './models.mjs';
+import { UsageTracker } from './usage-tracker.mjs';
+
+export class AccountPool {
+  constructor(baseConfig, options = {}) {
+    this.baseConfig = baseConfig;
+    this.log = options.logger || createLogger('account-pool', baseConfig?.debug);
+    this.maxActiveBrowsers = Number(options.maxActiveBrowsers ?? baseConfig.maxActiveBrowsers ?? 2) || 2;
+    const requestedIds = options.accountIds?.length
+      ? options.accountIds
+      : baseConfig.accountsList?.length
+        ? baseConfig.accountsList
+        : [baseConfig.accountId || 'default'];
+
+    this.slots = new Map();
+    for (const rawId of requestedIds) {
+      const accountId = sanitizeAccountId(rawId);
+      if (this.slots.has(accountId)) continue;
+      const acctConfig = resolveAccountConfig(baseConfig, accountId);
+      const usageTracker = options.usageTrackerFactory
+        ? options.usageTrackerFactory(acctConfig)
+        : new UsageTracker(acctConfig.usageFile, accountId);
+      const engine = options.engineFactory
+        ? options.engineFactory(acctConfig)
+        : new BrowserEngine(acctConfig, createLogger(`browser:${accountId}`, acctConfig.debug));
+      const initialCatalog = readJsonSafe(acctConfig.modelsCacheFile, null);
+      if (initialCatalog) {
+        usageTracker.recordQuotaSnapshot(initialCatalog.quota || null, initialCatalog.tier || null);
+      }
+
+      let refreshing = null;
+      const slot = {
+        accountId,
+        config: acctConfig,
+        engine,
+        usageTracker,
+        catalogCache: initialCatalog,
+        lastUsedAt: 0,
+        lastQuotaSyncAt: 0,
+        refreshCatalog: async () => {
+          if (refreshing) return refreshing;
+          refreshing = (async () => {
+            const session = readJsonSafe(acctConfig.sessionFile);
+            if (!session?.cookies?.length) {
+              throw new Error(
+                `No saved Gemini session for account "${accountId}" at ${acctConfig.sessionFile}. Run \`gemini-web-login --account ${accountId}\`.`,
+              );
+            }
+            const status = await fetchAccountStatus(session, 'en');
+            const parsed = parseAccountModels(status.otAQ7b, status.jSf9Qc);
+            writeSecretJson(acctConfig.modelsCacheFile, parsed);
+            slot.catalogCache = parsed;
+            slot.lastQuotaSyncAt = Date.now();
+            slot.usageTracker.recordQuotaSnapshot(parsed.quota || null, parsed.tier || null);
+            return parsed;
+          })().finally(() => {
+            refreshing = null;
+          });
+          return refreshing;
+        },
+        getCatalog: async (fetchIfMissing = true) => {
+          if (slot.catalogCache?.models?.length) return slot.catalogCache;
+          if (!fetchIfMissing) return slot.catalogCache;
+          return slot.refreshCatalog();
+        },
+      };
+      this.slots.set(accountId, slot);
+    }
+
+    this.roundRobinIdx = 0;
+  }
+
+  static discoverIds(config) {
+    return listConfiguredAccountIds(config.configDir);
+  }
+
+  getDefaultSlot() {
+    return this.slots.values().next().value;
+  }
+
+  getSlot(accountId) {
+    return this.slots.get(sanitizeAccountId(accountId)) || null;
+  }
+
+  getAllSlots() {
+    return [...this.slots.values()];
+  }
+
+  async warmupAll() {
+    for (const slot of this.slots.values()) {
+      try {
+        if (readJsonSafe(slot.config.sessionFile)?.cookies?.length) {
+          await slot.refreshCatalog();
+        }
+      } catch (err) {
+        this.log.warn(`Startup catalog refresh failed for "${slot.accountId}":`, err.message);
+      }
+    }
+  }
+
+  async enforceMaxActiveBrowsers(targetSlot) {
+    if (this.maxActiveBrowsers <= 0) return;
+    const running = [...this.slots.values()].filter(
+      (s) => s !== targetSlot && s.engine?.started && !s.engine?.activeTurn,
+    );
+    const totalRunningIfStarted =
+      [...this.slots.values()].filter((s) => s !== targetSlot && s.engine?.started).length +
+      (targetSlot.engine?.started ? 0 : 1);
+
+    if (totalRunningIfStarted <= this.maxActiveBrowsers) return;
+
+    running.sort((a, b) => (a.lastUsedAt || 0) - (b.lastUsedAt || 0));
+    let toEvict = totalRunningIfStarted - this.maxActiveBrowsers;
+    for (const victim of running) {
+      if (toEvict <= 0) break;
+      this.log.info(
+        `Hibernating idle browser for account "${victim.accountId}" (maxActiveBrowsers=${this.maxActiveBrowsers})`,
+      );
+      if (typeof victim.engine.hibernate === 'function') {
+        await victim.engine.hibernate();
+      } else if (typeof victim.engine.close === 'function') {
+        await victim.engine.close();
+      }
+      toEvict--;
+    }
+  }
+
+  async acquireSlot({ requestedAccount = '', modelField = '' } = {}) {
+    let explicit = requestedAccount ? String(requestedAccount).trim() : '';
+    let cleanModel = String(modelField || '').trim();
+
+    // Support "<accountId>/<model>" prefix routing
+    if (!explicit && cleanModel.includes('/')) {
+      const [prefix, ...rest] = cleanModel.split('/');
+      const candidate = this.getSlot(prefix);
+      if (candidate) {
+        explicit = candidate.accountId;
+        cleanModel = rest.join('/');
+      }
+    }
+
+    let chosen = null;
+    if (explicit) {
+      chosen = this.getSlot(explicit);
+      if (!chosen) {
+        const err = new Error(
+          `Unknown Gemini account "${explicit}". Configured accounts: ${[...this.slots.keys()].join(', ')}`,
+        );
+        err.statusCode = 404;
+        err.errorCode = 'unknown_account';
+        throw err;
+      }
+    } else {
+      const all = this.getAllSlots();
+      if (all.length === 1) {
+        chosen = all[0];
+      } else {
+        const authenticated = all.filter((s) => Boolean(readJsonSafe(s.config.sessionFile)?.cookies?.length));
+        const pool = authenticated.length > 0 ? authenticated : all;
+        // Prefer slot with highest known 5-hour remaining quota; round-robin tie-breaker
+        const scored = pool.map((s, idx) => ({
+          slot: s,
+          idx,
+          rem: s.catalogCache?.quota?.fiveHour?.remaining ?? 0,
+        }));
+        scored.sort((a, b) => b.rem - a.rem);
+        const topRem = scored[0].rem;
+        const tied = scored.filter((item) => item.rem === topRem);
+        chosen = tied[this.roundRobinIdx % tied.length].slot;
+        this.roundRobinIdx = (this.roundRobinIdx + 1) % 1_000_000;
+      }
+    }
+
+    chosen.lastUsedAt = Date.now();
+    await this.enforceMaxActiveBrowsers(chosen);
+    return { slot: chosen, cleanModel };
+  }
+
+  async listAccountsSummary() {
+    const out = [];
+    for (const slot of this.slots.values()) {
+      const session = readJsonSafe(slot.config.sessionFile);
+      const cat = slot.catalogCache;
+      const unlocked = (cat?.models || []).filter((m) => m.unlocked !== false);
+      const usage = slot.usageTracker.getSummary();
+      out.push({
+        accountId: slot.accountId,
+        authenticated: Boolean(session?.cookies?.length),
+        sessionUpdatedAt: session?.updatedAt || null,
+        tier: cat?.tier || usage.tier || null,
+        engineRunning: Boolean(slot.engine?.started),
+        unlockedModelsCount: unlocked.length,
+        quota: cat?.quota || usage.latestQuota || null,
+        usageTotals: usage.totals,
+      });
+    }
+    return out;
+  }
+
+  async closeAll() {
+    for (const slot of this.slots.values()) {
+      await slot.engine?.close?.().catch(() => {});
+    }
+  }
+}

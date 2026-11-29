@@ -81,6 +81,7 @@ export function httpsRequest(urlStr, options = {}) {
     maxRedirects = 5,
     allowlist = ALLOWED_GOOGLE_HOSTS,
     responseType = 'text',
+    family = undefined,
   } = options;
 
   const parsed = assertDestination(urlStr, allowlist);
@@ -107,6 +108,7 @@ export function httpsRequest(urlStr, options = {}) {
         method,
         headers: reqHeaders,
         maxHeaderSize: MAX_HEADER_SIZE,
+        ...(family ? { family } : {}),
       },
       (res) => {
         const status = res.statusCode || 0;
@@ -131,6 +133,7 @@ export function httpsRequest(urlStr, options = {}) {
               maxRedirects: maxRedirects - 1,
               allowlist,
               responseType,
+              family,
             }),
           );
           return;

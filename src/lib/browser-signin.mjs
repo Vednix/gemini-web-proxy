@@ -6,13 +6,13 @@ import { ensurePrivateDir, writeSecretJson } from './env.mjs';
 import { fetchAccountStatus } from './http.mjs';
 import { parseAccountModels } from './models.mjs';
 import { findInstalledPortableChrome, installPortableChrome } from './portable-chrome.mjs';
-import { isHeadlessLinuxEnvironment, runHeadlessVncSignIn } from './vnc-login.mjs';
+import { chooseLinuxSignInTransport, runHeadlessVncSignIn } from './vnc-login.mjs';
 
 export const DBSC_DISABLED_FEATURES = 'DeviceBoundSessions,BoundSessionCredentials,EnableBoundSessionCredentials';
 
 export function linuxServerFlags(platform = process.platform, env = process.env, getuid = process.getuid) {
   if (platform !== 'linux') return [];
-  const flags = ['--disable-dev-shm-usage'];
+  const flags = ['--disable-dev-shm-usage', '--password-store=basic'];
   const uid = typeof getuid === 'function' ? getuid() : null;
   if (uid === 0 || env.GEMINI_WEB_NO_SANDBOX === '1') {
     flags.push('--no-sandbox');
@@ -112,6 +112,34 @@ export async function extractSessionFromCdp(cdpClient) {
     userAgent,
     cookies: filtered,
   };
+}
+
+export async function hydrateCookiesToCdp(cdpClient, cookies = []) {
+  const mapped = [];
+  for (const c of cookies) {
+    if (!c?.name || c?.value == null || !c?.domain) continue;
+    const param = {
+      name: c.name,
+      value: String(c.value),
+      path: c.path || '/',
+      secure: Boolean(c.secure),
+      httpOnly: Boolean(c.httpOnly),
+    };
+    if (String(c.name).startsWith('__Host-')) {
+      const host = String(c.domain).replace(/^\./, '');
+      param.url = `https://${host}${c.path || '/'}`;
+    } else {
+      param.domain = c.domain;
+    }
+    if (typeof c.expires === 'number' && Number.isFinite(c.expires) && c.expires > 0) {
+      param.expires = c.expires;
+    }
+    mapped.push(param);
+  }
+  if (mapped.length > 0) {
+    await cdpClient.send('Storage.setCookies', { cookies: mapped });
+  }
+  return mapped.length;
 }
 
 export async function ensureChromeExecutable(config, autoInstallBrowser = true) {
@@ -236,10 +264,14 @@ export async function interactiveSignIn(config, options = {}) {
     'https://gemini.google.com/app',
   ];
 
-  const useVnc = Boolean(options.vnc) || isHeadlessLinuxEnvironment();
-  if (useVnc) {
+  const { guiMode, transport } = await chooseLinuxSignInTransport({
+    forceVnc: Boolean(options.vnc),
+    forceX11: Boolean(options.x11),
+  });
+
+  if (transport === 'vnc') {
     process.stderr.write(
-      `\nHeadless Linux / VNC sign-in selected. Profile directory: ${config.profileDir}\n`,
+      `\nHeadless Linux / VNC sign-in selected (${guiMode}). Profile directory: ${config.profileDir}\n`,
     );
     await runHeadlessVncSignIn({
       chromeExe,
@@ -248,10 +280,16 @@ export async function interactiveSignIn(config, options = {}) {
       noVncPort: Number(options.noVncPort) || 6080,
     });
   } else {
+    const modeLabel =
+      transport === 'x11'
+        ? 'SSH X11 forwarding (MobaXterm / ssh -X)'
+        : guiMode === 'local-desktop'
+          ? 'Linux desktop window'
+          : 'desktop browser window';
     process.stderr.write(
       [
         '',
-        'Launching Chrome for interactive Google Gemini sign-in...',
+        `Launching Chrome via ${modeLabel} for interactive Google Gemini sign-in...`,
         `Profile directory: ${config.profileDir}`,
         '1. Sign into your Google account in the browser window.',
         '2. Wait until https://gemini.google.com/app finishes loading.',
@@ -298,13 +336,102 @@ export function exportSessionBundle(config, outPath) {
   return resolvedOut;
 }
 
-export async function importSessionBundle(config, inPath) {
+export async function hydrateProfileFromSession(config, session, options = {}) {
+  if (!session?.cookies?.length) {
+    throw new Error('Cannot hydrate browser profile: session has no cookies.');
+  }
+  const chromeExe = await ensureChromeExecutable(config, options.autoInstallBrowser !== false);
+  ensurePrivateDir(config.profileDir);
+  cleanStaleDevToolsFile(config.profileDir);
+
+  const proc = spawn(
+    chromeExe,
+    [
+      '--headless=new',
+      `--user-data-dir=${config.profileDir}`,
+      '--remote-debugging-port=0',
+      `--disable-features=${DBSC_DISABLED_FEATURES}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-gpu',
+      ...linuxServerFlags(),
+      'about:blank',
+    ],
+    {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+    },
+  );
+
+  let browserCdp = null;
+  try {
+    const devTools = await waitForDevToolsActivePort(config.profileDir, proc, 20000);
+    browserCdp = await CdpClient.connect(devTools.wsUrl, 10000);
+    await hydrateCookiesToCdp(browserCdp, session.cookies);
+
+    const targets = await fetchJsonTargets(devTools.port);
+    const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    if (pageTarget) {
+      const pageCdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl, 10000);
+      try {
+        await pageCdp.send('Page.enable');
+        await pageCdp.send('Page.navigate', { url: 'https://gemini.google.com/app?hl=en' });
+        await new Promise((r) => setTimeout(r, options.settleMs ?? 2000));
+      } finally {
+        pageCdp.close();
+      }
+    }
+
+    try {
+      await browserCdp.send('Browser.close', {}, 5000);
+    } catch {}
+    browserCdp.close();
+    browserCdp = null;
+
+    await new Promise((resolve) => {
+      if (proc.exitCode !== null) return resolve();
+      const timer = setTimeout(() => {
+        try {
+          proc.kill();
+        } catch {}
+        resolve();
+      }, 4000);
+      proc.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  } finally {
+    if (browserCdp) {
+      try {
+        await browserCdp.send('Browser.close', {}, 2000);
+      } catch {}
+      browserCdp.close();
+    }
+    if (proc.exitCode === null) {
+      try {
+        proc.kill();
+      } catch {}
+    }
+  }
+}
+
+export async function importSessionBundle(config, inPath, options = {}) {
   const bundle = JSON.parse(readFileSync(path.resolve(inPath), 'utf8'));
   const session = bundle?.session?.cookies ? bundle.session : bundle?.cookies ? bundle : null;
   if (!session?.cookies?.length) {
     throw new Error('Invalid session bundle: missing cookies.');
   }
   writeSecretJson(config.sessionFile, session);
+
+  // Hydrate browser profile if Chrome is available so BrowserEngine works seamlessly
+  if (findChromeExecutable(config.chromePath, config.configDir) || options.autoInstallBrowser) {
+    await hydrateProfileFromSession(config, session, {
+      settleMs: 2000,
+      autoInstallBrowser: Boolean(options.autoInstallBrowser),
+    });
+  }
+
   const account = await fetchAccountStatus(session, 'en');
   const catalog = parseAccountModels(account.otAQ7b, account.jSf9Qc);
   writeSecretJson(config.modelsCacheFile, catalog);

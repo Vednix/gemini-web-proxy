@@ -18,21 +18,23 @@ Modern Chromium builds enable **Device Bound Session Credentials (DBSC)**, bindi
 ```
 Always use `node src/login.mjs` rather than copying cookies manually from your daily Chrome profile so the isolated profile starts with DBSC disabled.
 
-## 3. Linux Headless Server Has No `DISPLAY` (`Xvnc` Sign-In)
-On a Debian/Ubuntu VPS without X11/Wayland:
-1. Ensure dependencies & TigerVNC are installed:
+## 3. Linux Desktop vs SSH (`MobaXterm` X11 vs Headless `noVNC`)
+`gemini-web-login` inspects `$DISPLAY`, `$WAYLAND_DISPLAY`, and `$SSH_CONNECTION` automatically:
+1. Ensure dependencies & TigerVNC/noVNC are installed on Debian/Ubuntu:
    ```bash
    ./install.sh --install-deps --portable-chrome
    ```
-2. Run `node src/login.mjs --vnc` (or plain `node src/login.mjs`, which auto-detects headless Linux).
-3. Forward the localhost-only VNC port over SSH from your workstation:
+2. **Linux Desktop** (`DISPLAY` without SSH): opens Chrome directly with no prompts.
+3. **MobaXterm / `ssh -X`** (`DISPLAY` over SSH): offers X11 directly (`--x11`) or VNC (`--vnc`).
+4. **PuTTY / OpenSSH without X11**: starts localhost-only `Xtigervnc` + browser `noVNC` automatically (`127.0.0.1:5999` & `127.0.0.1:6080`):
    ```bash
-   ssh -L 5999:127.0.0.1:5999 user@server
+   ssh -L 5999:127.0.0.1:5999 -L 6080:127.0.0.1:6080 user@server
+   # Open http://localhost:6080/vnc.html?autoconnect=true in your browser
    ```
-4. Connect a VNC client to `localhost:5999`, finish Google login inside Chrome, and close Chrome (or press `ENTER` in the SSH console). Stage 2 extracts cookies headlessly and tears down `Xtigervnc`.
+   Sign in, wait for Gemini `/app`, then close Chrome or press `ENTER`.
 
-## 4. Chromium Crashes on Linux Containers / Root (`--no-sandbox` / `/dev/shm`)
-- `src/lib/browser-signin.mjs` automatically appends `--disable-dev-shm-usage` on Linux and `--no-sandbox` when `process.getuid() === 0`.
+## 4. Chromium Crashes or Hangs on Linux (`--no-sandbox` / `--password-store=basic`)
+- `src/lib/browser-signin.mjs` automatically appends `--disable-dev-shm-usage`, `--password-store=basic` (prevents 20s D-Bus/GNOME Keyring stalls during CDP cookie hydration), and `--no-sandbox` when `process.getuid() === 0`.
 - If running unprivileged inside a restrictive container without user namespaces, set:
   ```bash
   export GEMINI_WEB_NO_SANDBOX=1
@@ -52,3 +54,6 @@ On a Debian/Ubuntu VPS without X11/Wayland:
 ## 7. Image Generation Returns HTTP `400 content_policy_violation` or `429 usage_limit_exceeded`
 - `400 content_policy_violation`: Gemini's safety filter refused NSFW, graphic, real-person, or restricted content. Read `error.gemini_message` for the exact reason.
 - `429 usage_limit_exceeded`: Check `GET /v1/quota` to see remaining 5-hour / 7-day units and exact `resetAt` UTC timestamp.
+
+## 8. Cross-OS `--import` Revoked by Google
+Google validates OS/network consistency for session cookies. Importing a Windows `session-bundle.json` onto a Linux VPS can trigger immediate server-side revocation (`Sign in`, empty `SNlM0e`). Always perform initial sign-in natively on the Linux server using desktop mode, MobaXterm (`--x11`), or `noVNC` (`--vnc`).

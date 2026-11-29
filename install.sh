@@ -21,19 +21,19 @@ for arg in "$@"; do
 done
 
 if [ "$INSTALL_DEPS" -eq 1 ] && [ "$(uname -s)" = "Linux" ] && command -v apt-get >/dev/null 2>&1; then
-  echo "==> Installing Debian/Ubuntu Chromium runtime libraries + TigerVNC..."
+  echo "==> Installing Debian/Ubuntu Chromium runtime libraries + X11/TigerVNC/noVNC..."
   SUDO=""
   if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
   $SUDO apt-get update
   $SUDO apt-get install -y \
-    ca-certificates curl unzip \
-    tigervnc-standalone-server \
+    ca-certificates curl unzip xauth \
+    tigervnc-standalone-server novnc python3-websockify \
     libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 \
     libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
     libxrandr2 libgbm1 libasound2t64 || \
   $SUDO apt-get install -y \
-    ca-certificates curl unzip \
-    tigervnc-standalone-server \
+    ca-certificates curl unzip xauth \
+    tigervnc-standalone-server novnc python3-websockify \
     libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 \
     libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
     libxrandr2 libgbm1 libasound2

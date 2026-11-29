@@ -88,4 +88,30 @@ Example response from a verified Google AI Pro account:
 }
 ```
 
-You can also view this inside `node src/doctor.mjs` or the `list_media_capabilities` MCP tool.
+You can also view this inside `node src/doctor.mjs`, `node src/accounts.mjs --list`, or the `list_media_capabilities` MCP tool.
+
+---
+
+## Usage Tracking & Rate-Limit Headers (`GET /v1/usage`, `GET /v1/accounts`)
+
+Every completed chat, tool-call, image, video, and refusal turn updates an account-scoped persistent ledger (`usage.json`):
+
+```bash
+curl http://127.0.0.1:3458/v1/usage
+```
+
+Tracked counters per account and per model include:
+- `requests`, `chatRequests`, `toolCallRequests`, `imageRequests`, `videoRequests`
+- `errors`, `policyRefusals`, `quotaErrors`
+- `promptTokens`, `completionTokens`, `reasoningTokens`
+- `observedComputeUnitsUsed` (delta between consecutive live `jSf9Qc` quota snapshots)
+
+In addition, every `/v1/chat/completions`, `/v1/images/*`, and `/v1/videos/*` HTTP response attaches live headers for downstream UIs/clients:
+
+| Header | Example | Meaning |
+| --- | --- | --- |
+| `x-gemini-account` | `default` / `work` | Account that served the request |
+| `x-gemini-tier` | `Google AI Pro` | Account subscription tier |
+| `x-ratelimit-limit` | `2400` | 5-hour rolling compute unit total |
+| `x-ratelimit-remaining` | `2135` | Remaining 5-hour compute units |
+| `x-ratelimit-reset` | `1796004864` | Unix epoch seconds when the 5-hour window resets |
