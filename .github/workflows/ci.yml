@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node-version: [22, 24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+      - name: Run unit tests
+        run: node --test test/*.test.mjs
+      - name: Verify CLI help outputs
+        run: |
+          node src/login.mjs --help
+          node src/sync.mjs --help
+          node src/mcp-media.mjs --help
+          node src/choose-models.mjs --help
+          node src/set-system-prompt.mjs --help
