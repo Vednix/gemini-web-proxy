@@ -1,0 +1,854 @@
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import {
+  cleanStaleDevToolsFile,
+  DBSC_DISABLED_FEATURES,
+  extractSessionFromCdp,
+  findChromeExecutable,
+} from './browser-signin.mjs';
+import { CdpClient, fetchJsonTargets, waitForDevToolsActivePort } from './cdp.mjs';
+import { readJsonSafe } from './config.mjs';
+import { ensurePrivateDir, writeSecretJson } from './env.mjs';
+import { httpsRequest } from './http.mjs';
+import { createLogger } from './log.mjs';
+import { computeTextDelta, decodeStreamFrame, WebChannelStreamParser } from './proto.mjs';
+
+const PAGE_INTERCEPTOR_SCRIPT = `(() => {
+  if (window.__geminiProxyInstalled) return;
+  window.__geminiProxyInstalled = true;
+
+  function isRpcUrl(url) {
+    return typeof url === 'string' &&
+      url.includes('geminiweb-pa.clients6.google.com') &&
+      url.includes('processSession') &&
+      url.includes('RID=rpc');
+  }
+
+  function emit(payload) {
+    try {
+      if (typeof window.__geminiChunk === 'function') {
+        window.__geminiChunk(JSON.stringify(payload));
+      }
+    } catch {}
+  }
+
+  const OrigXHR = window.XMLHttpRequest;
+  const origOpen = OrigXHR.prototype.open;
+  const origSend = OrigXHR.prototype.send;
+
+  OrigXHR.prototype.open = function(method, url) {
+    this.__gpUrl = typeof url === 'string' ? url : String(url || '');
+    this.__gpMethod = method;
+    this.__gpOffset = 0;
+    return origOpen.apply(this, arguments);
+  };
+
+  OrigXHR.prototype.send = function() {
+    const url = this.__gpUrl || '';
+    if (isRpcUrl(url)) {
+      emit({ kind: 'start', url });
+      this.addEventListener('readystatechange', () => {
+        if (this.readyState === 3 || this.readyState === 4) {
+          try {
+            const full = this.responseText || '';
+            if (full.length > this.__gpOffset) {
+              const chunk = full.slice(this.__gpOffset);
+              this.__gpOffset = full.length;
+              emit({ kind: 'chunk', url, chunk, readyState: this.readyState, status: this.status });
+            }
+          } catch {}
+          if (this.readyState === 4) {
+            emit({ kind: 'end', url, status: this.status });
+          }
+        }
+      });
+      this.addEventListener('error', () => {
+        emit({ kind: 'error', url, status: this.status || 0 });
+      });
+    } else if (url.includes('geminiweb-pa.clients6.google.com') && url.includes('processSession') && this.__gpMethod === 'POST') {
+      this.addEventListener('loadend', () => {
+        if (this.status >= 400) {
+          emit({ kind: 'http_error', url, status: this.status, response: (this.responseText || '').slice(0, 400) });
+        }
+      });
+    }
+    return origSend.apply(this, arguments);
+  };
+
+  const origFetch = window.fetch;
+  if (typeof origFetch === 'function') {
+    window.fetch = async function(input, init) {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const res = await origFetch.apply(this, arguments);
+      if (isRpcUrl(url) && res.body && typeof res.clone === 'function') {
+        try {
+          const clone = res.clone();
+          const reader = clone.body.getReader();
+          const decoder = new TextDecoder();
+          emit({ kind: 'start', url });
+          (async () => {
+            try {
+              while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                const chunk = decoder.decode(value, { stream: true });
+                if (chunk) emit({ kind: 'chunk', url, chunk, status: clone.status });
+              }
+              const tail = decoder.decode();
+              if (tail) emit({ kind: 'chunk', url, chunk: tail, status: clone.status });
+              emit({ kind: 'end', url, status: clone.status });
+            } catch (e) {
+              emit({ kind: 'error', url, message: String(e) });
+            }
+          })();
+        } catch {}
+      }
+      return res;
+    };
+  }
+})();`;
+
+export class BrowserEngine {
+  constructor(config, logger = createLogger('browser-engine', config?.debug)) {
+    this.config = config;
+    this.log = logger;
+    this.proc = null;
+    this.browserCdp = null;
+    this.pageCdp = null;
+    this.port = null;
+    this.started = false;
+    this.startingPromise = null;
+    this.queue = Promise.resolve();
+    this.activeTurn = null;
+    this.closed = false;
+  }
+
+  enqueue(fn) {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  async ensureStarted() {
+    if (this.closed) throw new Error('BrowserEngine has been closed');
+    if (this.started && this.pageCdp && !this.pageCdp.closed && this.proc?.exitCode === null) {
+      return;
+    }
+    if (this.startingPromise) {
+      return this.startingPromise;
+    }
+    this.startingPromise = this._start().finally(() => {
+      this.startingPromise = null;
+    });
+    return this.startingPromise;
+  }
+
+  async _start() {
+    await this._teardown();
+
+    const chromeExe = findChromeExecutable(this.config.chromePath);
+    if (!chromeExe) {
+      throw new Error('Could not find Chrome/Chromium/Edge executable. Set GEMINI_WEB_CHROME_PATH.');
+    }
+    if (!existsSync(this.config.profileDir)) {
+      throw new Error(`Browser profile missing at ${this.config.profileDir}. Run gemini-web-login first.`);
+    }
+
+    ensurePrivateDir(this.config.profileDir);
+    cleanStaleDevToolsFile(this.config.profileDir);
+
+    const args = [
+      ...(this.config.headless ? ['--headless=new'] : []),
+      `--user-data-dir=${this.config.profileDir}`,
+      '--remote-debugging-port=0',
+      `--disable-features=${DBSC_DISABLED_FEATURES}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
+      '--window-size=1280,900',
+      'https://gemini.google.com/app?hl=en',
+    ];
+
+    this.log.info(`Starting Chromium (${this.config.headless ? 'headless' : 'visible'})...`);
+    this.proc = spawn(chromeExe, args, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: this.config.headless,
+    });
+
+    this.proc.once('exit', (code, signal) => {
+      this.log.warn(`Chromium exited (code=${code}, signal=${signal})`);
+      this.started = false;
+      if (this.activeTurn) {
+        this.activeTurn.reject(new Error(`Chromium exited unexpectedly during generation (code=${code})`));
+        this.activeTurn = null;
+      }
+    });
+
+    const devTools = await waitForDevToolsActivePort(this.config.profileDir, this.proc, 25000);
+    this.port = devTools.port;
+    this.browserCdp = await CdpClient.connect(devTools.wsUrl, 10000);
+
+    const targets = await fetchJsonTargets(devTools.port);
+    let pageTarget = targets.find((t) => t.type === 'page' && t.url.includes('gemini.google.com'));
+    if (!pageTarget) {
+      pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    }
+    if (!pageTarget?.webSocketDebuggerUrl) {
+      throw new Error('Failed to locate page target in Chromium DevTools.');
+    }
+
+    this.pageCdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl, 10000);
+    await this.pageCdp.send('Page.enable');
+    await this.pageCdp.send('Runtime.enable');
+    await this.pageCdp.send('DOM.enable');
+    await this.pageCdp.send('Page.setInterceptFileChooserDialog', { enabled: true });
+    await this.pageCdp.send('Runtime.addBinding', { name: '__geminiChunk' });
+    await this.pageCdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: PAGE_INTERCEPTOR_SCRIPT,
+    });
+
+    this.pageCdp.on('Runtime.bindingCalled', (params) => {
+      if (params.name === '__geminiChunk' && this.activeTurn) {
+        this.activeTurn.onBindingPayload(params.payload);
+      }
+    });
+
+    // Reload clean /app?hl=en so the document interceptor is guaranteed active on all frames
+    await this.pageCdp.send('Page.navigate', { url: 'https://gemini.google.com/app?hl=en' });
+    await this._waitForComposerReady(25000);
+
+    // Refresh stored session cookies transparently on browser startup
+    try {
+      const session = await extractSessionFromCdp(this.browserCdp);
+      writeSecretJson(this.config.sessionFile, session);
+    } catch (err) {
+      this.log.warn('Session refresh during BrowserEngine start skipped:', err.message);
+    }
+
+    this.started = true;
+    this.log.info('BrowserEngine connected and composer ready.');
+  }
+
+  async _eval(expression, awaitPromise = true) {
+    const res = await this.pageCdp.send('Runtime.evaluate', {
+      expression,
+      awaitPromise,
+      returnByValue: true,
+    });
+    if (res?.exceptionDetails) {
+      const text = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Runtime error';
+      throw new Error(`Browser evaluate failed: ${text}`);
+    }
+    return res?.result?.value;
+  }
+
+  async _realClickRect(rect) {
+    if (!rect || !(rect.width > 0 && rect.height > 0)) return false;
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    await this.pageCdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    await this.pageCdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+    await this.pageCdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+    return true;
+  }
+
+  async _realClickSelector(selector, textIncludes = null) {
+    const rect = await this._eval(`((sel, match) => {
+      const els = [...document.querySelectorAll(sel)].filter((el) => {
+        const r = el.getBoundingClientRect();
+        if (!(r.width > 0 && r.height > 0)) return false;
+        if (!match) return true;
+        const txt = (el.innerText || el.getAttribute('aria-label') || '').toLowerCase();
+        return Array.isArray(match) ? match.some((m) => txt.includes(m)) : txt.includes(match);
+      });
+      if (!els.length) return null;
+      const r = els[0].getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    })(${JSON.stringify(selector)}, ${JSON.stringify(textIncludes)})`);
+    return this._realClickRect(rect);
+  }
+
+  async _waitForComposerReady(timeoutMs = 20000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const state = await this._eval(`(() => {
+        const href = location.href;
+        if (href.includes('accounts.google.com')) return { authRequired: true, href };
+        const editor = document.querySelector('.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"]');
+        const modeBtn = document.querySelector('button[data-test-id="bard-mode-menu-button"]');
+        const eRect = editor?.getBoundingClientRect();
+        const mRect = modeBtn?.getBoundingClientRect();
+        const ready = Boolean(
+          eRect && eRect.width > 0 && eRect.height > 0 &&
+          mRect && mRect.width > 0 && mRect.height > 0
+        );
+        return { ready, href };
+      })()`);
+      if (state?.authRequired) {
+        throw new Error('Google session expired (redirected to Sign-In). Run `gemini-web-login`.');
+      }
+      if (state?.ready) return;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    throw new Error('Timed out waiting for Gemini composer input to become ready.');
+  }
+
+  async _dismissOverlays() {
+    await this._eval(`(() => {
+      const promoBtn = [...document.querySelectorAll('button')].find((b) => {
+        const t = (b.innerText || b.getAttribute('aria-label') || '').trim();
+        return /^(got it|dismiss|close|no thanks|entendi|fechar|agora não)$/i.test(t);
+      });
+      if (promoBtn) promoBtn.click();
+    })()`);
+    await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' }).catch(() => {});
+    await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' }).catch(() => {});
+  }
+
+  async _prepareConversation(conversationId, temporaryChat) {
+    if (conversationId) {
+      const shortId = String(conversationId).replace(/^c_/, '');
+      const currentHref = await this._eval('location.href');
+      if (!String(currentHref || '').includes(shortId)) {
+        await this.pageCdp.send('Page.navigate', {
+          url: `https://gemini.google.com/app/${encodeURIComponent(shortId)}?hl=en`,
+        });
+        await this._waitForComposerReady(20000);
+      }
+      return;
+    }
+
+    const clickedNew = await this._realClickSelector(
+      'gem-nav-list-item[data-test-id="new-chat-button"], a[href="/app"], button[aria-label*="New chat" i]',
+    );
+    if (!clickedNew) {
+      await this.pageCdp.send('Page.navigate', { url: 'https://gemini.google.com/app?hl=en' });
+    }
+    await this._waitForComposerReady(15000);
+    await this._dismissOverlays();
+
+    const tempState = await this._eval(`(() => {
+      const btn = document.querySelector('[data-test-id="temp-chat-button-container"] button');
+      if (!btn) return null;
+      const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+      const isOn = aria.includes('turn off') || btn.getAttribute('aria-pressed') === 'true' || btn.classList.contains('is-active');
+      const r = btn.getBoundingClientRect();
+      return { isOn, rect: r.width > 0 && r.height > 0 ? { left: r.left, top: r.top, width: r.width, height: r.height } : null };
+    })()`);
+
+    if (tempState?.rect && Boolean(temporaryChat) !== tempState.isOn) {
+      await this._realClickRect(tempState.rect);
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+
+  async _selectModelAndThinking(model) {
+    if (!model) return;
+    const isAuto = model.modelNumber === 6 || /auto/i.test(model.family || '');
+    const thinkingLabel = model.thinkingLabel ? String(model.thinkingLabel).toLowerCase() : '';
+
+    const openMenu = async () => {
+      const ok = await this._realClickSelector('button[data-test-id="bard-mode-menu-button"]');
+      if (!ok) return false;
+      await new Promise((r) => setTimeout(r, 300));
+      const hadPromo = await this._eval(`(() => {
+        const hasItems = Boolean(document.querySelector('gem-menu-item[data-test-id^="bard-mode-option-"]'));
+        const txt = document.body?.innerText || '';
+        return !hasItems && /periodic table of gemini/i.test(txt);
+      })()`);
+      if (hadPromo) {
+        await this._dismissOverlays();
+        await new Promise((r) => setTimeout(r, 200));
+        await this._realClickSelector('button[data-test-id="bard-mode-menu-button"]');
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      return true;
+    };
+
+    if (!(await openMenu())) {
+      this.log.warn(`Mode menu button not found; continuing with active UI model for ${model.id}`);
+      return;
+    }
+
+    const optionSel = `gem-menu-item[data-test-id="bard-mode-option-${model.modelId}"]`;
+    const modelState = await this._eval(`((sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return {
+        checked: el.getAttribute('aria-checked') === 'true',
+        rect: r.width > 0 && r.height > 0 ? { left: r.left, top: r.top, width: r.width, height: r.height } : null,
+      };
+    })(${JSON.stringify(optionSel)})`);
+
+    let modelPicked = Boolean(modelState?.checked);
+    if (modelState?.rect && !modelState.checked) {
+      await this._realClickRect(modelState.rect);
+      modelPicked = true;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+
+    if (!isAuto && thinkingLabel) {
+      const menuStillOpen = await this._eval(
+        `Boolean(document.querySelector('gem-menu-item[value="thinking_level"]'))`,
+      );
+      if (!menuStillOpen) {
+        await openMenu();
+      }
+
+      const hasThinkingTrigger = await this._eval(`(() => {
+        const el = document.querySelector('gem-menu-item[value="thinking_level"]');
+        if (!el) return false;
+        el.focus();
+        el.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true }));
+        el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+        return true;
+      })()`);
+
+      if (hasThinkingTrigger) {
+        await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight' });
+        await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight' });
+        await new Promise((r) => setTimeout(r, 300));
+
+        const thinkingIndex = thinkingLabel === 'low' ? 0 : thinkingLabel === 'medium' ? 1 : 2;
+        const tState = await this._eval(`((label, idx) => {
+          const items = [...document.querySelectorAll('gem-menu-item[role="menuitemradio"]:not([data-test-id^="bard-mode-option-"])')]
+            .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+          const target = items.find((el) => (el.innerText || '').trim().toLowerCase().startsWith(label)) || items[idx];
+          if (!target) return null;
+          const r = target.getBoundingClientRect();
+          return {
+            checked: target.getAttribute('aria-checked') === 'true',
+            rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+          };
+        })(${JSON.stringify(thinkingLabel)}, ${thinkingIndex})`);
+
+        if (tState?.rect && !tState.checked) {
+          await this._realClickRect(tState.rect);
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      }
+    }
+
+    // Ensure menus/overlays are closed before typing
+    const stillOpen = await this._eval(
+      `Boolean(document.querySelector('gem-menu-item[data-test-id^="bard-mode-option-"]'))`,
+    );
+    if (stillOpen) {
+      await this._dismissOverlays();
+      await new Promise((r) => setTimeout(r, 150));
+    }
+
+    this.log.debug(`Model UI selection attempted: ${model.id} (modelPicked=${modelPicked})`);
+  }
+
+  async _selectMediaTool(tool, aspectRatio = '') {
+    if (!tool) return;
+    const opened = await this._realClickSelector('button[aria-label*="Upload & tools" i]');
+    if (!opened) {
+      throw new Error(`Could not locate Gemini "Upload & tools" button to enable "${tool}" mode.`);
+    }
+    await new Promise((r) => setTimeout(r, 300));
+
+    const matchWords =
+      tool === 'image'
+        ? ['create image', 'criar imagem']
+        : tool === 'video'
+          ? ['create video', 'criar vídeo']
+          : ['music', 'música'];
+
+    const toolState = await this._eval(`((words) => {
+      const items = [...document.querySelectorAll('gem-menu-item[role="menuitemcheckbox"], gem-menu-item[role="menuitem"]')]
+        .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+      const target = items.find((el) => words.some((w) => (el.innerText || '').toLowerCase().includes(w)));
+      if (!target) return null;
+      const r = target.getBoundingClientRect();
+      return {
+        checked: target.getAttribute('aria-checked') === 'true',
+        rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+      };
+    })(${JSON.stringify(matchWords)})`);
+
+    if (!toolState) {
+      await this._dismissOverlays();
+      throw new Error(`Gemini UI tool "${tool}" is not available on this account or could not be selected.`);
+    }
+
+    if (!toolState.checked) {
+      await this._realClickRect(toolState.rect);
+      await new Promise((r) => setTimeout(r, 300));
+    } else {
+      await this._dismissOverlays();
+      await new Promise((r) => setTimeout(r, 150));
+    }
+
+    if (aspectRatio) {
+      await this._realClickSelector('button, [role="radio"], [role="option"], [role="menuitem"]', [aspectRatio]);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+
+  async _attachFiles(filePaths = []) {
+    if (!filePaths.length) return;
+    const opened = await this._realClickSelector('button[aria-label*="Upload & tools" i]');
+    if (!opened) {
+      throw new Error('Could not open Gemini "Upload & tools" menu for file attachment.');
+    }
+    await new Promise((r) => setTimeout(r, 300));
+
+    const chooserPromise = this.pageCdp.once('Page.fileChooserOpened', () => true, 15000);
+    const clickedUploader = await this._realClickSelector(
+      'button[data-test-id="local-images-files-uploader-button"], gem-menu-item[aria-label*="Upload files" i]',
+    );
+    if (!clickedUploader) {
+      await this._dismissOverlays();
+      throw new Error('Could not locate Gemini "Upload files" menu button.');
+    }
+
+    const chooser = await chooserPromise;
+    await this.pageCdp.send('DOM.setFileInputFiles', {
+      backendNodeId: chooser.backendNodeId,
+      files: filePaths,
+    });
+
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      const uploading = await this._eval(`(() => {
+        const spinner = document.querySelector('[data-test-id*="upload"] mat-progress-spinner, [aria-busy="true"]');
+        return Boolean(spinner);
+      })()`);
+      if (!uploading) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+
+  async _insertPromptAndSend(prompt) {
+    const focused = await this._eval(`(() => {
+      const editor = document.querySelector('.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"]');
+      if (!editor) return false;
+      editor.focus();
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return true;
+    })()`);
+    if (!focused) {
+      throw new Error('Gemini prompt editor not found.');
+    }
+
+    await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace' });
+    await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace' });
+
+    const text = String(prompt || '');
+    // Chunk Input.insertText for very large prompts so DevTools never drops frames
+    const chunkSize = 8000;
+    for (let i = 0; i < text.length; i += chunkSize) {
+      await this.pageCdp.send('Input.insertText', { text: text.slice(i, i + chunkSize) });
+    }
+
+    await new Promise((r) => setTimeout(r, 150));
+
+    const clickedSend = await this._eval(`(() => {
+      const btn = document.querySelector('button[aria-label*="Send" i], button[aria-label*="Enviar" i], button.send-button');
+      if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
+        btn.click();
+        return true;
+      }
+      return false;
+    })()`);
+
+    if (!clickedSend) {
+      await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter' });
+      await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter' });
+    }
+  }
+
+  async _scrapeDomMediaUrls() {
+    return this._eval(`(() => {
+      const urls = new Set();
+      const turns = document.querySelectorAll('model-response, .model-response-text, [data-response-id], message-content');
+      const scope = turns.length > 0 ? turns[turns.length - 1].closest('conversation-container, model-response, div') || document : document;
+      for (const img of scope.querySelectorAll('img')) {
+        const src = img.getAttribute('src') || '';
+        if (src.includes('googleusercontent.com') || src.includes('ggpht.com')) {
+          if (!src.includes('=s32') && !src.includes('=s64') && !src.includes('avatar')) {
+            urls.add(src);
+          }
+        }
+      }
+      for (const vid of scope.querySelectorAll('video, video source')) {
+        const src = vid.getAttribute('src') || '';
+        if (src.startsWith('https://')) urls.add(src);
+      }
+      return [...urls];
+    })()`);
+  }
+
+  async fetchMediaBase64(urlStr) {
+    return this.enqueue(async () => {
+      try {
+        await this.ensureStarted();
+        return await this._eval(`(async (url) => {
+          const res = await fetch(url, { credentials: 'include' });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const ct = res.headers.get('content-type') || 'application/octet-stream';
+          const buf = await res.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          let bin = '';
+          const step = 0x8000;
+          for (let i = 0; i < bytes.length; i += step) {
+            bin += String.fromCharCode(...bytes.subarray(i, i + step));
+          }
+          return { mimeType: ct, base64: btoa(bin), size: bytes.length };
+        })(${JSON.stringify(urlStr)})`);
+      } catch (browserErr) {
+        const session = readJsonSafe(this.config.sessionFile);
+        const res = await httpsRequest(urlStr, {
+          method: 'GET',
+          cookies: session?.cookies || [],
+          responseType: 'buffer',
+          timeoutMs: 60000,
+        });
+        if (res.statusCode >= 400) {
+          throw new Error(`Media download failed (${browserErr.message}; Node HTTP ${res.statusCode})`);
+        }
+        return {
+          mimeType: String(res.headers['content-type'] || 'application/octet-stream').split(';')[0].trim(),
+          base64: res.buffer.toString('base64'),
+          size: res.buffer.length,
+        };
+      }
+    });
+  }
+
+  async generateTurn(options = {}) {
+    const {
+      model = null,
+      prompt = '',
+      attachments = [],
+      temporaryChat = this.config.temporaryChat,
+      tool = null,
+      aspectRatio = '',
+      conversationId = null,
+      timeoutMs = this.config.requestTimeoutMs || 300000,
+      onDelta = null,
+      signal = null,
+    } = options;
+
+    if (signal?.aborted) {
+      throw new Error('Request aborted before starting generation');
+    }
+
+    return this.enqueue(async () => {
+      await this.ensureStarted();
+
+      await this._prepareConversation(conversationId, temporaryChat);
+      await this._selectModelAndThinking(model);
+      if (tool) {
+        await this._selectMediaTool(tool, aspectRatio);
+      }
+      if (attachments.length > 0) {
+        await this._attachFiles(attachments);
+      }
+
+      const parser = new WebChannelStreamParser();
+      let prevText = '';
+      let prevThoughts = '';
+      let latestCid = conversationId || null;
+      let latestRid = null;
+      let latestRcid = null;
+      let servedModelId = null;
+      let servedModelLabel = null;
+      let servedModelNumber = null;
+      let servedThinkingLevel = null;
+      let seenTurnData = false;
+      const mediaUrls = new Set();
+
+      const result = await new Promise((resolve, reject) => {
+        let settled = false;
+        let finishGraceTimer = null;
+
+        const cleanup = () => {
+          if (finishGraceTimer) clearTimeout(finishGraceTimer);
+          clearTimeout(overallTimer);
+          signal?.removeEventListener('abort', onAbort);
+          if (this.activeTurn === turnController) {
+            this.activeTurn = null;
+          }
+        };
+
+        const completeSuccess = async () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (tool || mediaUrls.size > 0) {
+            try {
+              await new Promise((r) => setTimeout(r, 350));
+              const domUrls = await this._scrapeDomMediaUrls();
+              for (const u of domUrls || []) mediaUrls.add(u);
+            } catch {
+              // Ignore DOM scrape failure
+            }
+          }
+          resolve({
+            text: prevText,
+            thoughts: prevThoughts,
+            cid: latestCid,
+            rid: latestRid,
+            rcid: latestRcid,
+            servedModelId,
+            servedModelLabel,
+            servedModelNumber,
+            servedThinkingLevel,
+            mediaUrls: [...mediaUrls],
+          });
+        };
+
+        const fail = (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err instanceof Error ? err : new Error(String(err)));
+        };
+
+        const onAbort = () => {
+          fail(new Error('Generation aborted by client'));
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+
+        const overallTimer = setTimeout(() => {
+          fail(new Error(`Gemini generation timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+
+        const turnController = {
+          reject: fail,
+          onBindingPayload: (rawPayload) => {
+            if (settled) return;
+            let event;
+            try {
+              event = JSON.parse(rawPayload);
+            } catch {
+              return;
+            }
+
+            if (event.kind === 'http_error') {
+              if (event.status === 401 || event.status === 403) {
+                fail(new Error(`Gemini rejected request with HTTP ${event.status}. Run gemini-web-login.`));
+              }
+              return;
+            }
+
+            if (event.kind === 'error') {
+              fail(new Error(event.message || `WebChannel error (status=${event.status})`));
+              return;
+            }
+
+            if (event.kind === 'chunk' && event.chunk) {
+              const items = parser.feed(event.chunk);
+              for (const item of items) {
+                const frame = decodeStreamFrame(item.payload);
+                if (!frame) continue;
+                if (frame.terminal) {
+                  if (seenTurnData) {
+                    void completeSuccess();
+                    return;
+                  }
+                  continue;
+                }
+
+                if (frame.cid || frame.text || frame.thoughts || frame.finished || frame.mediaUrls?.length) {
+                  seenTurnData = true;
+                }
+
+                if (frame.cid) latestCid = frame.cid;
+                if (frame.rid) latestRid = frame.rid;
+                if (frame.rcid) latestRcid = frame.rcid;
+                if (frame.servedModelId) servedModelId = frame.servedModelId;
+                if (frame.servedModelLabel) servedModelLabel = frame.servedModelLabel;
+                if (frame.servedModelNumber != null) servedModelNumber = frame.servedModelNumber;
+                if (frame.servedThinkingLevel != null) servedThinkingLevel = frame.servedThinkingLevel;
+                for (const u of frame.mediaUrls || []) mediaUrls.add(u);
+
+                let thinkingDelta = '';
+                let contentDelta = '';
+                if (frame.thoughts != null) {
+                  const res = computeTextDelta(prevThoughts, frame.thoughts);
+                  thinkingDelta = res.delta;
+                  prevThoughts = res.nextText;
+                }
+                if (frame.text != null) {
+                  const res = computeTextDelta(prevText, frame.text);
+                  contentDelta = res.delta;
+                  prevText = res.nextText;
+                }
+
+                if ((thinkingDelta || contentDelta) && typeof onDelta === 'function') {
+                  try {
+                    onDelta({
+                      thinkingDelta,
+                      contentDelta,
+                      frame,
+                    });
+                  } catch {
+                    // Never allow consumer callback error to crash stream
+                  }
+                }
+
+                if (frame.finished && !finishGraceTimer) {
+                  // Wait briefly for trailing terminal frame / media metadata before resolving
+                  finishGraceTimer = setTimeout(() => {
+                    void completeSuccess();
+                  }, 500);
+                }
+              }
+            }
+
+            if (event.kind === 'end' && (prevText || prevThoughts || mediaUrls.size > 0)) {
+              if (!finishGraceTimer) {
+                finishGraceTimer = setTimeout(() => {
+                  void completeSuccess();
+                }, 300);
+              }
+            }
+          },
+        };
+
+        this.activeTurn = turnController;
+        this._insertPromptAndSend(prompt).catch(fail);
+      });
+
+      return result;
+    });
+  }
+
+  async _teardown() {
+    this.started = false;
+    if (this.pageCdp) {
+      this.pageCdp.close();
+      this.pageCdp = null;
+    }
+    if (this.browserCdp) {
+      try {
+        await this.browserCdp.send('Browser.close', {}, 2500);
+      } catch {}
+      this.browserCdp.close();
+      this.browserCdp = null;
+    }
+    if (this.proc && this.proc.exitCode === null) {
+      try {
+        this.proc.kill();
+      } catch {}
+    }
+    this.proc = null;
+  }
+
+  async close() {
+    this.closed = true;
+    await this._teardown();
+  }
+}
