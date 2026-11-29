@@ -1,0 +1,302 @@
+import crypto from 'node:crypto';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { resolveModelRequest } from './models.mjs';
+
+const SIZE_TO_RATIO = {
+  '1024x1024': '1:1',
+  '512x512': '1:1',
+  '1792x1024': '16:9',
+  '1536x1024': '16:9',
+  '1280x720': '16:9',
+  '1024x1792': '9:16',
+  '1024x1536': '9:16',
+  '720x1280': '9:16',
+  '1024x768': '4:3',
+  '768x1024': '3:4',
+};
+
+export function aspectRatioFromSize(size, explicitAspectRatio = '') {
+  if (explicitAspectRatio && /^\d+:\d+$/.test(String(explicitAspectRatio).trim())) {
+    return String(explicitAspectRatio).trim();
+  }
+  if (size && SIZE_TO_RATIO[String(size).trim()]) {
+    return SIZE_TO_RATIO[String(size).trim()];
+  }
+  return '1:1';
+}
+
+export function upgradeGoogleImageUrl(urlStr) {
+  const s = String(urlStr || '').trim();
+  if (!s) return s;
+  if (!s.includes('googleusercontent.com') && !s.includes('ggpht.com')) return s;
+  if (/=s\d+[^/]*$/.test(s)) return s.replace(/=s\d+[^/]*$/, '=s2048');
+  if (/=w\d+-h\d+[^/]*$/.test(s)) return s.replace(/=w\d+-h\d+[^/]*$/, '=s2048');
+  if (/=[a-zA-Z]\d+/.test(s)) return s;
+  return `${s}=s2048`;
+}
+
+export function parseMultipartFormData(contentType, bodyBuffer) {
+  const boundaryMatch = String(contentType || '').match(/boundary=(?:"([^"]+)"|([^;\s]+))/i);
+  if (!boundaryMatch) {
+    throw new Error('Missing multipart/form-data boundary');
+  }
+  const boundary = boundaryMatch[1] || boundaryMatch[2];
+  const raw = bodyBuffer.toString('latin1');
+  const delimiter = `--${boundary}`;
+  const sections = raw.split(delimiter).slice(1, -1);
+
+  const fields = {};
+  const files = [];
+
+  for (const section of sections) {
+    const cleaned = section.startsWith('\r\n') ? section.slice(2) : section;
+    const headerEnd = cleaned.indexOf('\r\n\r\n');
+    if (headerEnd < 0) continue;
+
+    const headerBlock = cleaned.slice(0, headerEnd);
+    let contentPart = cleaned.slice(headerEnd + 4);
+    if (contentPart.endsWith('\r\n')) contentPart = contentPart.slice(0, -2);
+
+    const dispMatch = headerBlock.match(/Content-Disposition:\s*form-data;\s*([^\r\n]+)/i);
+    if (!dispMatch) continue;
+    const nameMatch = dispMatch[1].match(/\bname="([^"]+)"/i);
+    const filenameMatch = dispMatch[1].match(/\bfilename="([^"]*)"/i);
+    const typeMatch = headerBlock.match(/Content-Type:\s*([^\r\n;]+)/i);
+
+    const fieldName = nameMatch?.[1] || 'file';
+    if (filenameMatch) {
+      files.push({
+        fieldName,
+        filename: filenameMatch[1] || 'upload.png',
+        mimeType: typeMatch?.[1]?.trim() || 'image/png',
+        buffer: Buffer.from(contentPart, 'latin1'),
+      });
+    } else {
+      fields[fieldName] = Buffer.from(contentPart, 'latin1').toString('utf8');
+    }
+  }
+
+  return { fields, files };
+}
+
+async function downloadBestImage(engine, url) {
+  const candidates = [];
+  const upgraded = upgradeGoogleImageUrl(url);
+  if (upgraded && upgraded !== url) candidates.push(upgraded);
+  candidates.push(url);
+
+  let lastErr;
+  for (const candidate of candidates) {
+    try {
+      const media = await engine.fetchMediaBase64(candidate);
+      if (media?.base64) {
+        return {
+          ...media,
+          sourceUrl: candidate,
+          buffer: Buffer.from(media.base64, 'base64'),
+        };
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Failed to download generated image');
+}
+
+function stageImageBuffer(buffer, mimeType = 'image/png') {
+  const stageDir = path.join(os.tmpdir(), `gemini-web-edit-${crypto.randomUUID()}`);
+  mkdirSync(stageDir, { recursive: true });
+  const ext = mimeType.includes('jpeg') || mimeType.includes('jpg')
+    ? 'jpg'
+    : mimeType.includes('webp')
+      ? 'webp'
+      : 'png';
+  const filePath = path.join(stageDir, `input.${ext}`);
+  writeFileSync(filePath, buffer);
+  return {
+    filePath,
+    cleanup: () => {
+      try {
+        rmSync(stageDir, { recursive: true, force: true });
+      } catch {}
+    },
+  };
+}
+
+export function listImageModels(catalog) {
+  const enabled = catalog?.tools?.image?.enabled !== false;
+  return {
+    object: 'list',
+    data: enabled
+      ? [
+          {
+            id: 'gemini-image',
+            object: 'model',
+            owned_by: 'google-gemini-web',
+            aspect_ratios: Object.keys(catalog?.tools?.image?.aspectRatios || {
+              '1:1': 61,
+              '9:16': 59,
+              '3:4': 60,
+              '4:3': 62,
+              '16:9': 63,
+            }),
+          },
+        ]
+      : [],
+  };
+}
+
+export async function generateImage({ engine, catalog, mediaStore, body = {}, originBaseUrl = '' }) {
+  if (catalog?.tools?.image?.enabled === false) {
+    const err = new Error(`Image generation is not enabled for tier "${catalog.tier}".`);
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const prompt = String(body.prompt || '').trim();
+  if (!prompt) {
+    const err = new Error('Missing required "prompt" field.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const model = resolveModelRequest(
+    catalog,
+    body.model && body.model !== 'gemini-image' ? body.model : 'gemini-4-neon-medium',
+    body,
+  );
+  const aspectRatio = aspectRatioFromSize(body.size, body.aspect_ratio);
+  const responseFormat = String(body.response_format || 'b64_json').toLowerCase();
+
+  const turn = await engine.generateTurn({
+    model,
+    prompt,
+    tool: 'image',
+    aspectRatio,
+    temporaryChat: true,
+    timeoutMs: 240000,
+  });
+
+  const imageUrls = (turn.mediaUrls || []).filter(
+    (u) => !u.includes('.mp4') && !u.includes('video'),
+  );
+  if (imageUrls.length === 0) {
+    throw new Error(
+      `Gemini returned no image assets.${turn.text ? ` Model message: ${turn.text.slice(0, 300)}` : ''}`,
+    );
+  }
+
+  const data = [];
+  for (const url of imageUrls) {
+    const downloaded = await downloadBestImage(engine, url);
+    const saved = mediaStore.saveBuffer(downloaded.buffer, downloaded.mimeType, 'img');
+    const localUrl = originBaseUrl ? `${originBaseUrl}/v1/media/${saved.id}` : `/v1/media/${saved.id}`;
+    const item = {
+      url: localUrl,
+      revised_prompt: turn.text || prompt,
+    };
+    if (responseFormat !== 'url') {
+      item.b64_json = downloaded.base64;
+    }
+    data.push(item);
+  }
+
+  return {
+    created: Math.floor(Date.now() / 1000),
+    data,
+    gemini_web: {
+      served_model: turn.servedModelLabel || model?.name || null,
+      aspect_ratio: aspectRatio,
+    },
+  };
+}
+
+export async function editImage({ engine, catalog, mediaStore, fields = {}, files = [], body = null, originBaseUrl = '' }) {
+  if (catalog?.tools?.image?.enabled === false) {
+    const err = new Error(`Image editing is not enabled for tier "${catalog.tier}".`);
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const params = body || fields;
+  const prompt = String(params.prompt || '').trim();
+  if (!prompt) {
+    const err = new Error('Missing required "prompt" field for image edit.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let inputBuffer = files[0]?.buffer || null;
+  let inputMime = files[0]?.mimeType || 'image/png';
+
+  if (!inputBuffer && (params.image || params.image_url)) {
+    const raw = String(params.image?.url || params.image_url?.url || params.image || params.image_url || '');
+    const m = raw.match(/^data:([^;,]+);base64,([\s\S]+)$/i);
+    if (m) {
+      inputMime = m[1];
+      inputBuffer = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
+    } else if (/^[A-Za-z0-9+/=\r\n]+$/.test(raw)) {
+      inputBuffer = Buffer.from(raw.replace(/\s+/g, ''), 'base64');
+    }
+  }
+
+  if (!inputBuffer || inputBuffer.length === 0) {
+    const err = new Error('Missing input "image" file or base64 data for image edit.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const staged = stageImageBuffer(inputBuffer, inputMime);
+  try {
+    const model = resolveModelRequest(
+      catalog,
+      params.model && params.model !== 'gemini-image' ? params.model : 'gemini-4-neon-medium',
+      params,
+    );
+    const aspectRatio = aspectRatioFromSize(params.size, params.aspect_ratio);
+    const responseFormat = String(params.response_format || 'b64_json').toLowerCase();
+
+    const turn = await engine.generateTurn({
+      model,
+      prompt,
+      attachments: [staged.filePath],
+      tool: 'image',
+      aspectRatio,
+      temporaryChat: true,
+      timeoutMs: 240000,
+    });
+
+    const imageUrls = (turn.mediaUrls || []).filter(
+      (u) => !u.includes('.mp4') && !u.includes('video'),
+    );
+    if (imageUrls.length === 0) {
+      throw new Error(
+        `Gemini returned no edited image.${turn.text ? ` Model message: ${turn.text.slice(0, 300)}` : ''}`,
+      );
+    }
+
+    const data = [];
+    for (const url of imageUrls) {
+      const downloaded = await downloadBestImage(engine, url);
+      const saved = mediaStore.saveBuffer(downloaded.buffer, downloaded.mimeType, 'img');
+      const localUrl = originBaseUrl ? `${originBaseUrl}/v1/media/${saved.id}` : `/v1/media/${saved.id}`;
+      const item = {
+        url: localUrl,
+        revised_prompt: turn.text || prompt,
+      };
+      if (responseFormat !== 'url') {
+        item.b64_json = downloaded.base64;
+      }
+      data.push(item);
+    }
+
+    return {
+      created: Math.floor(Date.now() / 1000),
+      data,
+    };
+  } finally {
+    staged.cleanup();
+  }
+}
