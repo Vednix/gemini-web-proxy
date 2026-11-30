@@ -144,7 +144,8 @@ async function testMcpOverStdio(port, apiKey) {
         assert.equal(init.result.serverInfo.name, 'gemini-web-media');
 
         const list = await rpc(2, 'tools/list');
-        assert.equal(list.result.tools.length, 4);
+        const names = list.result.tools.map((t) => t.name).sort();
+        assert.deepEqual(names, ['edit_image', 'generate_image', 'generate_video', 'list_image_models', 'list_media_capabilities']);
 
         const caps = await rpc(3, 'tools/call', { name: 'list_media_capabilities', arguments: {} });
         const parsed = JSON.parse(caps.result.content[0].text);
@@ -169,7 +170,9 @@ async function run() {
     port: 0,
     usageFile: path.join(tmpStateDir, 'usage.json'),
     temporaryChat: true,
-    requestTimeoutMs: Number(process.env.GEMINI_WEB_TIMEOUT_MS || 90000),
+    // Keep the proxy default (300 s) so the 90 s content watchdog fires first and the
+    // Neon -> Hydrogen stall fallback can run; a 90 s cap here would race it.
+    requestTimeoutMs: baseConfig.requestTimeoutMs,
     debug: process.env.GEMINI_WEB_DEBUG === '1',
   };
 

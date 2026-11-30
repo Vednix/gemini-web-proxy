@@ -187,6 +187,21 @@ function collectMediaUrls(buf, outSet, depth = 0) {
   }
 }
 
+// Gemini grounds answers about uploaded files with inline markers such as
+// "[cite_start]...[cite: 1, 2]" that its own UI renders as chips. API clients get
+// them as literal text, so they are removed. While a reply is still streaming, a
+// trailing partial marker ("[ci", "[cite: 1") is held back so it is never emitted
+// and then retracted.
+const CITE_MARKER = /[ \t]*\[cite:\s*\d+(?:\s*,\s*\d+)*\s*\]|\[cite_(?:start|end)\]/g;
+const PARTIAL_CITE_TAIL = /\[(?:c(?:i(?:t(?:e(?:_[a-z]*|:[\d,\s]*)?)?)?)?)?$/;
+
+export function stripCitationMarkers(text, { partial = false } = {}) {
+  if (!text || !text.includes('[')) return text;
+  let out = text.replace(CITE_MARKER, '');
+  if (partial) out = out.replace(PARTIAL_CITE_TAIL, '');
+  return out;
+}
+
 export function decodeStreamFrame(base64Payload) {
   if (!base64Payload || base64Payload === 'noop' || base64Payload === 'CgA=') {
     return null;
@@ -236,7 +251,7 @@ export function decodeStreamFrame(base64Payload) {
     cid: cid || null,
     rid: rid || null,
     rcid: rcid || null,
-    text: text ?? null,
+    text: text == null ? null : stripCitationMarkers(text, { partial: finishCode !== 2 }),
     thoughts: thoughts ?? null,
     finishCode: finishCode ?? null,
     finished: finishCode === 2,
