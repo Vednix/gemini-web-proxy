@@ -1054,8 +1054,12 @@ elif [ "$TTY" = 1 ]; then
   [ "$FORCE_X11" = 1 ] && v_extra="$v_extra --x11"
   set +e; node "$INSTALL_DIR/src/accounts.mjs" --verify-update $v_extra </dev/tty; vcode=$?; set -e
   [ "$vcode" = 0 ] || warn "sign-in pending"
-else
+elif [ "$FORCE_VNC" = 1 ] || [ "$FORCE_X11" = 1 ] || (: </dev/tty) 2>/dev/null; then
   sign_in missing || warn "not signed in yet"
+elif ! account_summary_text >/dev/null; then
+  # No terminal at all (cloud-init, CI, ssh without -t): a Google sign-in needs a person and
+  # would wait forever, so finish the install and say how to sign in later.
+  note "no terminal attached: skipped Google sign-in. Later run: $(menu_command) and pick 3 (or rerun with --login --vnc)"
 fi
 if summary=$(account_summary_text); then ok "signed in: $summary"; else warn "sign-in pending"; fi
 

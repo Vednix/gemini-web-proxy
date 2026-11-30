@@ -207,13 +207,13 @@ async function main() {
   check(Boolean(chromeExe), 'Chrome / Chromium executable', chromeExe || 'not found', 'Run `node src/browser.mjs --install`');
 
   const hasCookies = Boolean(session?.cookies?.length);
-  check(hasCookies, 'Google Gemini cookies saved', hasCookies ? `${session.cookies.length} cookies` : config.sessionFile, 'Run `node src/login.mjs`');
+  check(hasCookies, 'Google Gemini cookies saved', hasCookies ? `${session.cookies.length} cookies` : config.sessionFile, 'Sign in: open the gemini-web-proxy menu and pick 3 (or run `node src/login.mjs`)');
 
   if (!args.has('--offline') && hasCookies) {
     const five = activeCatalog?.quota?.fiveHour;
     const emailPrefix = session?.email || activeCatalog?.email ? `${session?.email || activeCatalog?.email} | ` : '';
     const quotaDetail = five ? `${liveTier} | 5h quota ${five.remaining}/${five.total} (${five.remainingPercent}%)` : liveTier || '';
-    check(liveStatus === 'verified-live', 'Google Gemini Web session is live', `${emailPrefix}${liveStatus === 'verified-live' ? quotaDetail : liveError}`, 'Run `node src/login.mjs`');
+    check(liveStatus === 'verified-live', 'Google Gemini Web session is live', `${emailPrefix}${liveStatus === 'verified-live' ? quotaDetail : liveError}`, 'Sign in: open the gemini-web-proxy menu and pick 3 (or run `node src/login.mjs`)');
   }
 
   check(
