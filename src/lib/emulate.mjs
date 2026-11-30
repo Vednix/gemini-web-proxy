@@ -417,6 +417,17 @@ export function isGeminiServerExtensionError(text = '', hasTools = false) {
   return false;
 }
 
+/**
+ * Gemini Web sometimes stops mid-task claiming "I have reached the tool call limit" (its own
+ * internal tool budget leaking through; the proxy has no such limit). Seen 2026-11-30.
+ */
+export function claimsToolCallLimit(text = '') {
+  return /\b(reached|hit|exceeded|ran out of)\b[^.\n]{0,40}\btool[- ]?calls?\b[^.\n]{0,12}\blimit\b/i.test(String(text || ''));
+}
+
+const TOOL_LIMIT_HINT =
+  'There is NO tool-call limit in this session. Continue the task: return ONLY the JSON envelope {"status":"continue","content":"","tool_calls":[...]} with the next tool call(s).';
+
 export function parseEmulatedResponse(rawText, tools = [], toolChoice = 'auto') {
   const activeTools = filterCodeModeWrappers(tools);
   const text = stripNullBytes(rawText).trim();
@@ -449,6 +460,9 @@ export function parseEmulatedResponse(rawText, tools = [], toolChoice = 'auto') 
   if (!env) {
     const looksLikeLeakedCall = /<tool_call>|<function=|tool_calls|```json/i.test(text);
     const serverExtensionErr = isGeminiServerExtensionError(text, true);
+    if (claimsToolCallLimit(text)) {
+      return { content: text, toolCalls: [], finishReason: 'stop', needsRetry: true, retryHint: TOOL_LIMIT_HINT };
+    }
     if (!text || looksLikeLeakedCall || serverExtensionErr || choice.mode === 'required' || choice.mode === 'specific') {
       const toolSample = activeTools
         .slice(0, 8)
@@ -502,6 +516,10 @@ export function parseEmulatedResponse(rawText, tools = [], toolChoice = 'auto') 
         },
       });
     }
+  }
+
+  if (validToolCalls.length === 0 && claimsToolCallLimit(typeof env.content === 'string' ? env.content : '')) {
+    return { content: env.content, toolCalls: [], finishReason: 'stop', needsRetry: true, retryHint: TOOL_LIMIT_HINT };
   }
 
   if (validationErrors.length > 0 && validToolCalls.length === 0) {

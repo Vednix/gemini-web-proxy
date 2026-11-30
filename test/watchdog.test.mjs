@@ -3,7 +3,7 @@ import test from 'node:test';
 import { contentWatchdogWindow, createNoResponseError, modeButtonToken } from '../src/lib/browser-engine.mjs';
 import { loadConfig } from '../src/lib/config.mjs';
 import { parseAccountModels } from '../src/lib/models.mjs';
-import { isGeminiServerExtensionError } from '../src/lib/emulate.mjs';
+import { claimsToolCallLimit, isGeminiServerExtensionError, parseEmulatedResponse } from '../src/lib/emulate.mjs';
 import { resolveStallFallback } from '../src/lib/server.mjs';
 
 function proCatalog({ neonUnlocked = true } = {}) {
@@ -84,4 +84,16 @@ test('isGeminiServerExtensionError recognises Gemini error banners seen live', (
     isGeminiServerExtensionError('The log says "Sorry, something went wrong." because the upload failed; retry the upload.'),
     false,
   );
+});
+
+test('a "tool call limit" claim from Gemini is retried when tools are active', () => {
+  assert.equal(claimsToolCallLimit('I found brief.txt, but I have reached the tool call limit and cannot read it.'), true);
+  assert.equal(claimsToolCallLimit('However, I reached the tool-call limit before I could write result.txt.'), true);
+  assert.equal(claimsToolCallLimit('The API enforces a rate limit on tool registration.'), false);
+  const tools = [{ type: 'function', function: { name: 'read_file', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } } }];
+  const plain = parseEmulatedResponse('I have reached the tool call limit and cannot continue.', tools);
+  assert.equal(plain.needsRetry, true);
+  assert.match(plain.retryHint, /NO tool-call limit/);
+  const enveloped = parseEmulatedResponse(JSON.stringify({ status: 'done', content: 'I reached the tool call limit.', tool_calls: [] }), tools);
+  assert.equal(enveloped.needsRetry, true);
 });
