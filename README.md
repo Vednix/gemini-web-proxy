@@ -4,6 +4,9 @@ Zero-dependency OpenAI-compatible and OpenCode-compatible HTTP proxy + MCP media
 
 Unlock whatever Gemini Web tier your signed-in Google account holds — including **Free / Standard**, **Google AI Plus**, **Google AI Pro** (**Gemini 4 Hydrogen** and **Gemini 4 Neon** with **Low / Medium / High** thinking levels), and **Google AI Ultra** (**Gemini 4 Carbon**) — and expose it locally for OpenAI SDKs, **OpenCode**, and **Codex CLI**.
 
+> [!WARNING]
+> **Use at your own risk — your Google account may be restricted.** This project drives the consumer Gemini Web app on your behalf, which Google does not offer as an API. Accounts used through similar setups (for example, Google Antigravity accounts routed through AI routers) have been reported restricted. No account used to develop and test this proxy has been restricted so far, but that is no guarantee. If Google restricts your account, you have to file an appeal with Google and wait, usually a few days, to get access back. Consider using an account you can afford to lose access to for a while.
+
 ---
 
 ## Platform Support Status

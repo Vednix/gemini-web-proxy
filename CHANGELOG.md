@@ -18,6 +18,10 @@
 - **Fix**: menu option 13 on Windows pointed at a corrupted path and never opened Advanced settings.
 - **Degraded-account awareness**: stalls are remembered per account for 30 minutes; routing prefers accounts with fewer recent stalls, the stall retry picks the healthiest alternate, and `/health` reports `recentStalls` / `degraded` (2+ stalls) per account, a hint to re-sign in on a clean profile.
 - Chromium now launches on `about:blank` so Gemini loads once, after the interceptor is installed.
+- **Citation markers removed**: answers about uploaded images or files no longer carry Gemini's inline `[cite: 1]` / `[cite_start]` markers (a vision reply came back as `Red[cite: 1].`). While streaming, a partial marker at the end of the text is held back so it is never sent and then retracted.
+- **Live smoke test fixed**: `test/smoke.mjs` capped requests at 90s, the same as the content watchdog, so a slow Neon turn hit the generic timeout instead of falling back to Hydrogen; it now uses the proxy default (300s). It also expects the 5 MCP tools (`generate_video` included) instead of 4.
+- **Menu header** on Windows shows the 5h quota for every pooled account, not only `default`.
+- README: warning that Google may restrict accounts used this way, and that recovery takes an appeal and a few days.
 
 - **Canonical Model IDs, `reasoning_effort`, & Enriched `/v1/models` Contract**:
   - Unified unlocked Gemini models to one canonical ID per family (`gemini-4-auto`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`) controlled via `reasoning_effort` (`low`/`medium`/`high`) and OpenCode `variants`, while keeping `-low`/`-medium`/`-high` ID suffixes as request aliases.
