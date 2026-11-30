@@ -45,7 +45,9 @@ export async function generateVideo({ engine, catalog, body = {} }) {
   const isVideoAlias = /^(gemini-video|veo.*)$/i.test(String(body.model || '').trim());
   const model = resolveModelRequest(
     catalog,
-    body.model && !isVideoAlias ? body.model : 'gemini-4-neon',
+    // Hydrogen, not Neon: on 2026-11-30 Neon stalled for automated sessions and the only Veo
+    // attempt under Neon timed out after 420s. GEMINI_WEB_VIDEO_CHAT_MODEL overrides it.
+    body.model && !isVideoAlias ? body.model : process.env.GEMINI_WEB_VIDEO_CHAT_MODEL || 'gemini-4-hydrogen',
     body,
   );
 
