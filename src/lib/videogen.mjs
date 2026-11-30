@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { mediaItem } from './imagegen.mjs';
 import { resolveModelRequest } from './models.mjs';
 import { classifyMediaRefusal } from './refusal.mjs';
 
@@ -25,7 +26,7 @@ export function listVideoModels(catalog) {
   };
 }
 
-export async function generateVideo({ engine, catalog, mediaStore, body = {}, originBaseUrl = '' }) {
+export async function generateVideo({ engine, catalog, body = {} }) {
   if (catalog?.tools?.video?.enabled === false) {
     const err = new Error(`Video generation is not enabled for tier "${catalog.tier}".`);
     err.statusCode = 403;
@@ -82,21 +83,13 @@ export async function generateVideo({ engine, catalog, mediaStore, body = {}, or
       throw classifyMediaRefusal(turn.text, 'video');
     }
 
+    // Kept in memory only: the proxy writes no media files (see mediaItem in imagegen.mjs).
+    const responseFormat = String(body.response_format || 'b64_json').toLowerCase();
     const data = [];
     for (const url of videoUrls) {
       const media = await engine.fetchMediaBase64(url);
-      const buffer = Buffer.from(media.base64, 'base64');
       const mime = media.mimeType?.includes('video') ? media.mimeType : 'video/mp4';
-      const saved = mediaStore.saveBuffer(buffer, mime, 'vid');
-      const localUrl = originBaseUrl ? `${originBaseUrl}/v1/media/${saved.id}` : `/v1/media/${saved.id}`;
-      const item = {
-        url: localUrl,
-        mime_type: saved.mimeType,
-      };
-      if (body.response_format === 'b64_json') {
-        item.b64_json = media.base64;
-      }
-      data.push(item);
+      data.push(mediaItem(media.base64, mime, responseFormat));
     }
 
     return {

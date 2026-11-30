@@ -1,15 +1,18 @@
 [Unit]
-Description=Google Gemini Web OpenAI/OpenCode Proxy
+Description=Gemini Web Proxy: your Google Gemini Web models as an OpenAI-compatible API
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=__REPO_ROOT__
-ExecStart=__NODE_BIN__ __REPO_ROOT__/src/proxy.mjs
-Restart=on-failure
-RestartSec=5
+ExecStart=__NODE__ __PROXY__
+Restart=always
+RestartSec=3
+TimeoutStopSec=10
 Environment=NODE_ENV=production
+Environment=GEMINI_WEB_LOG_FILE=__LOG__
+StandardOutput=append:__LOG__
+StandardError=append:__LOG__
 
 [Install]
 WantedBy=default.target

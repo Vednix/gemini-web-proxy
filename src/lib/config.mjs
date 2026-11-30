@@ -137,7 +137,6 @@ export function loadConfig(env = process.env, overrides = {}) {
     systemPromptFile: path.resolve(
       expandHome(env.GEMINI_WEB_SYSTEM_PROMPT_FILE || fileConfig.systemPromptFile || path.join(configDir, 'system-prompt.txt')),
     ),
-    mediaDir: path.resolve(expandHome(env.GEMINI_WEB_MEDIA_DIR || fileConfig.mediaDir || path.join(configDir, 'media'))),
     openCodeConfigPath: defaultOpenCodeConfigPath(env),
     authJsonPath: defaultAuthJsonPath(env),
     chromePath: String(env.GEMINI_WEB_CHROME_PATH ?? fileConfig.chromePath ?? ''),

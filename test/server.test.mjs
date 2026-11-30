@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { loadConfig } from '../src/lib/config.mjs';
-import { MediaStore } from '../src/lib/media-store.mjs';
+import { writeEnvValues } from '../src/lib/env.mjs';
 import { parseAccountModels } from '../src/lib/models.mjs';
+import { buildReport, redact } from '../src/lib/report.mjs';
 import { createProxyServer } from '../src/lib/server.mjs';
+import { resolveSystemPrompt } from '../src/lib/system-prompt.mjs';
 
 function makeCatalog() {
   const ot = new Array(25).fill(null);
@@ -27,11 +29,10 @@ function makeCatalog() {
   return parseAccountModels(ot, ['pro']);
 }
 
-test('createProxyServer serves /health, /v1/models, chat SSE with reasoning_content + tool_calls, and /v1/images + /v1/media', async () => {
+test('createProxyServer serves /health, /v1/models, chat SSE with reasoning_content + tool_calls, and stateless /v1/images', async () => {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'gwp-srv-'));
   const config = loadConfig({ GEMINI_WEB_CONFIG_DIR: tmpDir, GEMINI_WEB_API_KEY: 'test-key-123' });
   const catalog = makeCatalog();
-  const mediaStore = new MediaStore(path.join(tmpDir, 'media'));
 
   let calls = 0;
   const fakeEngine = {
@@ -88,7 +89,6 @@ test('createProxyServer serves /health, /v1/models, chat SSE with reasoning_cont
     engine: fakeEngine,
     getCatalog: async () => catalog,
     refreshCatalog: async () => catalog,
-    mediaStore,
   });
 
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -155,7 +155,7 @@ test('createProxyServer serves /health, /v1/models, chat SSE with reasoning_cont
     assert.match(sseText, /"finish_reason":"tool_calls"/);
     assert.match(sseText, /data: \[DONE\]/);
 
-    // 4. Image generation + media retrieval
+    // 4. Stateless image generation (b64_json default & data URL mode; no disk files hosted)
     const imgGen = await (await fetch(`${baseUrl}/v1/images/generations`, {
       method: 'POST',
       headers: {
@@ -166,11 +166,62 @@ test('createProxyServer serves /health, /v1/models, chat SSE with reasoning_cont
     })).json();
     assert.equal(imgGen.data.length, 1);
     assert.ok(imgGen.data[0].b64_json);
-    const fetchedMedia = await fetch(imgGen.data[0].url);
-    assert.equal(fetchedMedia.status, 200);
-    assert.equal(fetchedMedia.headers.get('content-type'), 'image/png');
+    assert.equal(imgGen.data[0].url, undefined);
+    assert.equal(imgGen.data[0].mime_type, 'image/png');
+
+    const imgUrlGen = await (await fetch(`${baseUrl}/v1/images/generations`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-key-123',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ prompt: 'blue hexagon', size: '1024x1024', response_format: 'url' }),
+    })).json();
+    assert.match(imgUrlGen.data[0].url, /^data:image\/png;base64,/);
+    assert.equal(imgUrlGen.data[0].b64_json, undefined);
+    assert.equal(existsSync(path.join(tmpDir, 'media')), false);
   } finally {
     await new Promise((r) => server.close(r));
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('writeEnvValues, resolveSystemPrompt, and report redaction preserve settings cleanly', () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'gwp-env-'));
+  try {
+    const envPath = path.join(tmpDir, 'env');
+    writeEnvValues({ GEMINI_WEB_HOST: '0.0.0.0', GEMINI_WEB_PORT: '3458', GEMINI_WEB_SYSTEM_PROMPT: 'Line1\\nLine2' }, envPath);
+    writeEnvValues({ GEMINI_WEB_HOST: '127.0.0.1', GEMINI_WEB_PORT: null }, envPath);
+    const raw = readFileSync(envPath, 'utf8');
+    assert.match(raw, /GEMINI_WEB_HOST=127\.0\.0\.1/);
+    assert.doesNotMatch(raw, /GEMINI_WEB_PORT=/);
+    assert.match(raw, /GEMINI_WEB_SYSTEM_PROMPT=Line1\\nLine2/);
+
+    const prompt = resolveSystemPrompt(
+      { systemPromptFile: path.join(tmpDir, 'missing.txt') },
+      'gemini-4-neon-high',
+      {
+        GEMINI_WEB_SYSTEM_PROMPT: 'Global',
+        GEMINI_WEB_SYSTEM_PROMPT_GEMINI_4_NEON_HIGH: 'Model\\nSpecific',
+      },
+    );
+    assert.equal(prompt, 'Model\nSpecific');
+
+    const redacted = redact('Cookie: __Secure-1PSID=secret123; user alice@example.com at 203.0.113.55 gw-abcdef1234567890');
+    assert.doesNotMatch(redacted, /secret123|alice@example\.com|203\.0\.113\.55|gw-abcdef1234567890/);
+    const report = buildReport({
+      version: '0.1.0',
+      os: 'Linux',
+      node: '22.0.0',
+      host: '0.0.0.0',
+      env: { GEMINI_WEB_PORT: '3458', GEMINI_WEB_API_KEY: 'gw-abcdef1234567890' },
+      checks: [{ ok: true, label: 'node', detail: '22' }],
+      notes: [],
+      log: ['ok'],
+    });
+    assert.match(report, /GEMINI_WEB_API_KEY: set/);
+    assert.doesNotMatch(report, /gw-abcdef1234567890/);
+  } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });

@@ -126,6 +126,19 @@ function stageImageBuffer(buffer, mimeType = 'image/png') {
   };
 }
 
+/**
+ * The proxy keeps no media on disk: every image is answered in memory, either as
+ * base64 (`b64_json`, the default) or as a `data:` URL (`response_format: "url"`).
+ * Saving files is the client's job (for example the gemini-web-mcp tools).
+ */
+export function mediaItem(base64, mimeType, responseFormat = 'b64_json', extra = {}) {
+  const mime = String(mimeType || 'image/png').split(';')[0].trim() || 'image/png';
+  if (String(responseFormat || 'b64_json').toLowerCase() === 'url') {
+    return { url: `data:${mime};base64,${base64}`, mime_type: mime, ...extra };
+  }
+  return { b64_json: base64, mime_type: mime, ...extra };
+}
+
 export function listImageModels(catalog) {
   const enabled = catalog?.tools?.image?.enabled !== false;
   return {
@@ -149,7 +162,7 @@ export function listImageModels(catalog) {
   };
 }
 
-export async function generateImage({ engine, catalog, mediaStore, body = {}, originBaseUrl = '' }) {
+export async function generateImage({ engine, catalog, body = {} }) {
   if (catalog?.tools?.image?.enabled === false) {
     const err = new Error(`Image generation is not enabled for tier "${catalog.tier}".`);
     err.statusCode = 403;
@@ -192,16 +205,11 @@ export async function generateImage({ engine, catalog, mediaStore, body = {}, or
   for (const url of imageUrls) {
     try {
       const downloaded = await downloadBestImage(engine, url);
-      const saved = mediaStore.saveBuffer(downloaded.buffer, downloaded.mimeType, 'img');
-      const localUrl = originBaseUrl ? `${originBaseUrl}/v1/media/${saved.id}` : `/v1/media/${saved.id}`;
-      const item = {
-        url: localUrl,
-        revised_prompt: turn.text || prompt,
-      };
-      if (responseFormat !== 'url') {
-        item.b64_json = downloaded.base64;
-      }
-      data.push(item);
+      data.push(
+        mediaItem(downloaded.base64, downloaded.mimeType, responseFormat, {
+          revised_prompt: turn.text || prompt,
+        }),
+      );
       break;
     } catch (err) {
       lastDownloadErr = err;
@@ -221,7 +229,7 @@ export async function generateImage({ engine, catalog, mediaStore, body = {}, or
   };
 }
 
-export async function editImage({ engine, catalog, mediaStore, fields = {}, files = [], body = null, originBaseUrl = '' }) {
+export async function editImage({ engine, catalog, fields = {}, files = [], body = null }) {
   if (catalog?.tools?.image?.enabled === false) {
     const err = new Error(`Image editing is not enabled for tier "${catalog.tier}".`);
     err.statusCode = 403;
@@ -288,16 +296,11 @@ export async function editImage({ engine, catalog, mediaStore, fields = {}, file
     for (const url of imageUrls) {
       try {
         const downloaded = await downloadBestImage(engine, url);
-        const saved = mediaStore.saveBuffer(downloaded.buffer, downloaded.mimeType, 'img');
-        const localUrl = originBaseUrl ? `${originBaseUrl}/v1/media/${saved.id}` : `/v1/media/${saved.id}`;
-        const item = {
-          url: localUrl,
-          revised_prompt: turn.text || prompt,
-        };
-        if (responseFormat !== 'url') {
-          item.b64_json = downloaded.base64;
-        }
-        data.push(item);
+        data.push(
+          mediaItem(downloaded.base64, downloaded.mimeType, responseFormat, {
+            revised_prompt: turn.text || prompt,
+          }),
+        );
         break;
       } catch (err) {
         lastDownloadErr = err;

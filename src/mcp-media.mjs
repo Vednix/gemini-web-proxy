@@ -18,13 +18,24 @@ args = ["${scriptPath}"]
   process.exit(0);
 }
 
+const baseUrl = process.env.GEMINI_WEB_MCP_BASE_URL || '';
+const apiKey = process.env.GEMINI_WEB_MCP_API_KEY || config.apiKey || '';
+const targetDesc = baseUrl || `http://${config.host}:${config.port}`;
+
 if (args.has('--help') || args.has('-h')) {
   console.error(`Usage: gemini-web-mcp [--codex-config]
 
-Starts the stdio MCP media server backed by gemini-web-proxy on http://${config.host}:${config.port}.`);
+Starts the stdio MCP media server backed by gemini-web-proxy at ${targetDesc}.`);
   process.exit(0);
 }
 
-const dispatch = createMcpDispatcher({ config });
+const dispatch = createMcpDispatcher({
+  config: {
+    ...config,
+    baseUrl,
+    apiKey,
+    autoSaveDir: 'generated-media',
+  },
+});
 const transport = new McpStdioTransport(process.stdin, process.stdout, dispatch);
 transport.start();

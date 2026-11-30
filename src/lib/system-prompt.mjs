@@ -1,5 +1,32 @@
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
-import { writeSecretFile } from './env.mjs';
+import path from 'node:path';
+import { expandHome, writeSecretFile } from './env.mjs';
+
+export const SYSTEM_PROMPT_KEY = 'GEMINI_WEB_SYSTEM_PROMPT';
+
+export function systemPromptKey(modelId) {
+  return `${SYSTEM_PROMPT_KEY}_${String(modelId || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')}`;
+}
+
+export function expandPromptValue(raw) {
+  const value = String(raw ?? '').trim();
+  if (!value) return '';
+  if (value.startsWith('@') && value.length > 1) {
+    const filePath = path.resolve(expandHome(value.slice(1).trim()));
+    if (existsSync(filePath)) {
+      try {
+        return readFileSync(filePath, 'utf8').trim();
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  }
+  return value.replace(/\\n/g, '\n');
+}
 
 export function readCustomSystemPrompt(config) {
   const filePath = config?.systemPromptFile;
@@ -9,6 +36,21 @@ export function readCustomSystemPrompt(config) {
   } catch {
     return '';
   }
+}
+
+export function resolveSystemPrompt(config, modelId = '', env = process.env) {
+  if (modelId) {
+    const modelVal = env[systemPromptKey(modelId)];
+    if (modelVal) {
+      const expanded = expandPromptValue(modelVal);
+      if (expanded) return expanded;
+    }
+  }
+  if (env[SYSTEM_PROMPT_KEY]) {
+    const expanded = expandPromptValue(env[SYSTEM_PROMPT_KEY]);
+    if (expanded) return expanded;
+  }
+  return readCustomSystemPrompt(config);
 }
 
 export function writeCustomSystemPrompt(config, text) {

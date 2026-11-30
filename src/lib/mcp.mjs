@@ -1,5 +1,6 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
@@ -15,7 +16,7 @@ export const MEDIA_TOOLS = [
   },
   {
     name: 'generate_image',
-    description: 'Generate an image using Google Gemini Web and optionally save it to disk.',
+    description: 'Generate an image using Google Gemini Web and save it locally on this machine.',
     inputSchema: {
       type: 'object',
       required: ['prompt'],
@@ -28,13 +29,14 @@ export const MEDIA_TOOLS = [
         },
         size: { type: 'string', description: 'OpenAI size alias (e.g. 1024x1024, 1792x1024)' },
         model: { type: 'string', description: 'Optional Gemini model slug' },
-        output_path: { type: 'string', description: 'Optional local file path to save the PNG/image' },
+        output_path: { type: 'string', description: 'Optional local file path to save the image' },
+        output_dir: { type: 'string', description: 'Optional local directory to save the image (default: generated-media)' },
       },
     },
   },
   {
     name: 'edit_image',
-    description: 'Edit an existing image using Google Gemini Web and optionally save the edited result.',
+    description: 'Edit an existing image using Google Gemini Web and save the edited result locally.',
     inputSchema: {
       type: 'object',
       required: ['prompt'],
@@ -44,12 +46,13 @@ export const MEDIA_TOOLS = [
         image_base64: { type: 'string', description: 'Base64 or data URL of source image' },
         aspect_ratio: { type: 'string', enum: ['1:1', '16:9', '9:16', '4:3', '3:4'] },
         output_path: { type: 'string', description: 'Optional local file path to save the edited image' },
+        output_dir: { type: 'string', description: 'Optional local directory to save the edited image (default: generated-media)' },
       },
     },
   },
   {
     name: 'generate_video',
-    description: 'Generate a video clip using Google Gemini Web (when unlocked on the active Google account).',
+    description: 'Generate a video clip using Google Gemini Web (when unlocked on the active Google account) and save it locally.',
     inputSchema: {
       type: 'object',
       required: ['prompt'],
@@ -58,12 +61,37 @@ export const MEDIA_TOOLS = [
         aspect_ratio: { type: 'string', enum: ['16:9', '9:16'], default: '16:9' },
         image_path: { type: 'string', description: 'Optional reference start-frame image path' },
         output_path: { type: 'string', description: 'Optional local file path to save the MP4 video' },
+        output_dir: { type: 'string', description: 'Optional local directory to save the video (default: generated-media)' },
       },
     },
   },
 ];
 
-export function proxyJsonRequest({ host = '127.0.0.1', port = 3458, apiKey = '', method = 'GET', reqPath = '/health', body = null, timeoutMs = 420000 }) {
+function resolveProxyUrl(baseUrl, host, port, reqPath) {
+  const cleanPath = reqPath.startsWith('/') ? reqPath : `/${reqPath}`;
+  if (baseUrl) {
+    let normalized = String(baseUrl).trim().replace(/\/+$/, '');
+    if (cleanPath.startsWith('/v1/') && normalized.endsWith('/v1')) {
+      normalized = normalized.slice(0, -3);
+    }
+    return new URL(`${normalized}${cleanPath}`);
+  }
+  return new URL(`http://${host}:${port}${cleanPath}`);
+}
+
+export function proxyJsonRequest({
+  baseUrl = '',
+  host = '127.0.0.1',
+  port = 3458,
+  apiKey = '',
+  method = 'GET',
+  reqPath = '/health',
+  body = null,
+  timeoutMs = 420000,
+}) {
+  const targetUrl = resolveProxyUrl(baseUrl, host, port, reqPath);
+  const client = targetUrl.protocol === 'https:' ? https : http;
+
   return new Promise((resolve, reject) => {
     const payload = body == null ? null : Buffer.from(JSON.stringify(body), 'utf8');
     const headers = { Accept: 'application/json' };
@@ -73,8 +101,9 @@ export function proxyJsonRequest({ host = '127.0.0.1', port = 3458, apiKey = '',
       headers['Content-Length'] = String(payload.length);
     }
 
-    const req = http.request(
-      { host, port, path: reqPath, method, headers },
+    const req = client.request(
+      targetUrl,
+      { method, headers },
       (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
@@ -101,19 +130,51 @@ export function proxyJsonRequest({ host = '127.0.0.1', port = 3458, apiKey = '',
       req.destroy(new Error(`Proxy request timed out (${reqPath})`));
     });
     req.on('error', (err) => {
-      reject(new Error(`Failed to reach gemini-web-proxy at http://${host}:${port}: ${err.message}`));
+      reject(new Error(`Failed to reach gemini-web-proxy at ${targetUrl.origin}: ${err.message}`));
     });
     if (payload) req.write(payload);
     req.end();
   });
 }
 
+function extForMime(mimeType, fallback = 'png') {
+  const clean = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  if (clean.includes('jpeg') || clean.includes('jpg')) return 'jpg';
+  if (clean.includes('webp')) return 'webp';
+  if (clean.includes('gif')) return 'gif';
+  if (clean.includes('mp4')) return 'mp4';
+  if (clean.includes('webm')) return 'webm';
+  if (clean.includes('png')) return 'png';
+  return fallback;
+}
+
+function saveClientMedia(base64, mimeType, kind, args = {}, config = {}) {
+  if (!base64) return null;
+  const fallbackExt = kind === 'video' ? 'mp4' : 'png';
+  const ext = extForMime(mimeType, fallbackExt);
+  let targetPath = null;
+  if (args.output_path) {
+    targetPath = path.resolve(process.cwd(), args.output_path);
+  } else if (args.output_dir || config.autoSaveDir) {
+    const dir = path.resolve(process.cwd(), args.output_dir || config.autoSaveDir);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    targetPath = path.join(dir, `gemini-${kind}-${stamp}.${ext}`);
+  }
+  if (!targetPath) return null;
+  mkdirSync(path.dirname(targetPath), { recursive: true });
+  writeFileSync(targetPath, Buffer.from(base64, 'base64'));
+  return targetPath;
+}
+
 export function createMcpDispatcher({ callProxy = proxyJsonRequest, config = {} } = {}) {
+  const baseUrl = config.baseUrl || process.env.GEMINI_WEB_MCP_BASE_URL || '';
+  const apiKey = config.apiKey || process.env.GEMINI_WEB_MCP_API_KEY || '';
   const proxyTarget = (reqPath, method = 'GET', body = null) =>
     callProxy({
+      baseUrl,
       host: config.host || '127.0.0.1',
       port: config.port || 3458,
-      apiKey: config.apiKey || '',
+      apiKey,
       method,
       reqPath,
       body,
@@ -154,19 +215,16 @@ export function createMcpDispatcher({ callProxy = proxyJsonRequest, config = {} 
         response_format: 'b64_json',
       });
       const first = res.data?.[0];
-      let savedTo = null;
-      if (args.output_path && first?.b64_json) {
-        savedTo = path.resolve(args.output_path);
-        writeFileSync(savedTo, Buffer.from(first.b64_json, 'base64'));
-      }
+      const mimeType = first?.mime_type || 'image/png';
+      const savedTo = saveClientMedia(first?.b64_json, mimeType, 'image', args, config);
       return {
         content: [
           {
             type: 'text',
             text: JSON.stringify(
               {
-                url: first?.url || null,
                 saved_to: savedTo,
+                mime_type: mimeType,
                 revised_prompt: first?.revised_prompt || null,
                 count: res.data?.length || 0,
               },
@@ -174,7 +232,7 @@ export function createMcpDispatcher({ callProxy = proxyJsonRequest, config = {} 
               2,
             ),
           },
-          ...(first?.b64_json ? [{ type: 'image', data: first.b64_json, mimeType: 'image/png' }] : []),
+          ...(first?.b64_json ? [{ type: 'image', data: first.b64_json, mimeType }] : []),
         ],
       };
     }
@@ -182,7 +240,7 @@ export function createMcpDispatcher({ callProxy = proxyJsonRequest, config = {} 
     if (name === 'edit_image') {
       let image = args.image_base64 || '';
       if (!image && args.image_path) {
-        const buf = readFileSync(path.resolve(args.image_path));
+        const buf = readFileSync(path.resolve(process.cwd(), args.image_path));
         const ext = path.extname(args.image_path).toLowerCase();
         const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
         image = `data:${mime};base64,${buf.toString('base64')}`;
@@ -194,18 +252,15 @@ export function createMcpDispatcher({ callProxy = proxyJsonRequest, config = {} 
         response_format: 'b64_json',
       });
       const first = res.data?.[0];
-      let savedTo = null;
-      if (args.output_path && first?.b64_json) {
-        savedTo = path.resolve(args.output_path);
-        writeFileSync(savedTo, Buffer.from(first.b64_json, 'base64'));
-      }
+      const mimeType = first?.mime_type || 'image/png';
+      const savedTo = saveClientMedia(first?.b64_json, mimeType, 'edit', args, config);
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({ url: first?.url || null, saved_to: savedTo, count: res.data?.length || 0 }, null, 2),
+            text: JSON.stringify({ saved_to: savedTo, mime_type: mimeType, count: res.data?.length || 0 }, null, 2),
           },
-          ...(first?.b64_json ? [{ type: 'image', data: first.b64_json, mimeType: 'image/png' }] : []),
+          ...(first?.b64_json ? [{ type: 'image', data: first.b64_json, mimeType }] : []),
         ],
       };
     }
@@ -213,30 +268,27 @@ export function createMcpDispatcher({ callProxy = proxyJsonRequest, config = {} 
     if (name === 'generate_video') {
       let image = undefined;
       if (args.image_path) {
-        const buf = readFileSync(path.resolve(args.image_path));
+        const buf = readFileSync(path.resolve(process.cwd(), args.image_path));
         image = `data:image/png;base64,${buf.toString('base64')}`;
       }
       const res = await proxyTarget('/v1/videos/generations', 'POST', {
         prompt: args.prompt,
         aspect_ratio: args.aspect_ratio || '16:9',
         image,
-        response_format: args.output_path ? 'b64_json' : 'url',
+        response_format: 'b64_json',
       });
       const first = res.data?.[0];
-      let savedTo = null;
-      if (args.output_path && first?.b64_json) {
-        savedTo = path.resolve(args.output_path);
-        writeFileSync(savedTo, Buffer.from(first.b64_json, 'base64'));
-      }
+      const mimeType = first?.mime_type || 'video/mp4';
+      const savedTo = saveClientMedia(first?.b64_json, mimeType, 'video', args, config);
       return {
         content: [
           {
             type: 'text',
             text: JSON.stringify(
               {
-                url: first?.url || null,
                 saved_to: savedTo,
-                mime_type: first?.mime_type || 'video/mp4',
+                mime_type: mimeType,
+                count: res.data?.length || 0,
               },
               null,
               2,

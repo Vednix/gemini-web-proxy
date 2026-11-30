@@ -3,7 +3,6 @@ import { AccountPool } from './lib/account-pool.mjs';
 import { loadConfig, parseCliOverrides } from './lib/config.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
 import { createLogger } from './lib/log.mjs';
-import { MediaStore } from './lib/media-store.mjs';
 import { createProxyServer } from './lib/server.mjs';
 
 loadEnvFiles();
@@ -12,7 +11,6 @@ async function main() {
   const cliOverrides = parseCliOverrides(process.argv.slice(2));
   const config = loadConfig(process.env, cliOverrides);
   const logger = createLogger('proxy', config.debug);
-  const mediaStore = new MediaStore(config.mediaDir);
 
   const pool = new AccountPool(config, {
     logger: createLogger('account-pool', config.debug),
@@ -22,7 +20,6 @@ async function main() {
   const server = createProxyServer({
     config,
     accountPool: pool,
-    mediaStore,
     logger,
   });
 

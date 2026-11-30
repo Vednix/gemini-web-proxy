@@ -6,7 +6,7 @@ import test from 'node:test';
 import { loadConfig } from '../src/lib/config.mjs';
 import { configDrift } from '../src/lib/model-filter.mjs';
 import { parseAccountModels } from '../src/lib/models.mjs';
-import { applyOpenCodeSync, buildOpenCodeConfigPatch } from '../src/sync.mjs';
+import { applyOpenCodeSync, buildOpenCodeConfigPatch, removeOpenCodeSync } from '../src/sync.mjs';
 
 function makeCatalog() {
   const ot = new Array(25).fill(null);
@@ -71,6 +71,22 @@ test('buildOpenCodeConfigPatch preserves unrelated providers and configures gemi
     const writtenAuth = JSON.parse(readFileSync(authPath, 'utf8'));
     assert.equal(writtenAuth['gemini-web'].type, 'api');
     assert.equal(writtenAuth['gemini-web'].key, 'keep-me');
+
+    const customApply = applyOpenCodeSync({
+      config,
+      catalog,
+      baseUrl: 'http://192.0.2.99:3458/v1',
+      apiKey: 'gw-testkey',
+      setDefault: true,
+    });
+    assert.match(customApply.nextConfig.model, /^gemini-web\//);
+    assert.equal(customApply.nextConfig.mcp['gemini-web-media'].environment.GEMINI_WEB_MCP_BASE_URL, 'http://192.0.2.99:3458/v1');
+    assert.equal(customApply.nextConfig.mcp['gemini-web-media'].environment.GEMINI_WEB_MCP_API_KEY, 'gw-testkey');
+
+    removeOpenCodeSync(config);
+    const afterRemove = JSON.parse(readFileSync(ocPath, 'utf8'));
+    assert.equal(afterRemove.provider['gemini-web'], undefined);
+    assert.equal(afterRemove.mcp?.['gemini-web-media'], undefined);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -27,7 +27,7 @@ OpenAI `size` mappings:
 - `1024x768` -> `4:3`
 - `768x1024` -> `3:4`
 
-Response returns both a local cache URL (`/v1/media/img_<id>.jpg|.png`) and `b64_json` (unless `response_format: "url"`).
+Response is **stateless** on the proxy server (nothing is written to disk): it returns `b64_json` + `mime_type` by default, or an in-memory `data:<mime>;base64,...` `url` when `response_format: "url"` is requested.
 
 ### `POST /v1/images/edits`
 Accepts either `multipart/form-data` (`image`, `prompt`, `size`) or JSON (`image` base64/data URL, `prompt`, `aspect_ratio`).
@@ -45,10 +45,10 @@ Request JSON:
 {
   "prompt": "Slow aerial camera glide over misty pine mountains at sunrise",
   "aspect_ratio": "16:9",
-  "response_format": "url"
+  "response_format": "b64_json"
 }
 ```
-Optionally accepts `image` (base64 data URL) for image-to-video guidance. Videos are downloaded via authenticated session cookies / page context, saved in `<configDir>/media/vid_<id>.mp4`, and served at `/v1/media/vid_<id>.mp4`.
+Optionally accepts `image` (base64 data URL) for image-to-video guidance. Videos are fetched in memory via authenticated session cookies / page context and returned directly (`b64_json` or `data:video/mp4;base64,...` when `response_format: "url"`), storing zero media files on the proxy server.
 
 ---
 
@@ -90,7 +90,9 @@ Example HTTP `400` response body on an NSFW image refusal:
 
 ## MCP Media Server (`gemini-web-mcp`)
 
-Run directly over `stdio`:
+The MCP server runs on your **client/agent workstation** and writes generated files locally on that machine (`output_path` or `<output_dir>/gemini-*.ext`, default `generated-media/`) — the `gemini-web-proxy` server stays purely stateless.
+
+Run directly over `stdio` (set `GEMINI_WEB_MCP_BASE_URL` / `GEMINI_WEB_MCP_API_KEY` when targeting a remote proxy):
 ```bash
 node src/mcp-media.mjs
 ```
@@ -102,6 +104,6 @@ node src/mcp-media.mjs --codex-config
 
 Available MCP tools:
 1. `list_media_capabilities` — returns unlocked image/video models, aspect ratios, account tier, and live 5h/weekly `quota`.
-2. `generate_image` — `prompt`, optional `aspect_ratio`, `size`, `model`, `output_path`.
-3. `edit_image` — `prompt`, `image_path` or `image_base64`, `aspect_ratio`, `output_path`.
-4. `generate_video` — `prompt`, `aspect_ratio` (`16:9` / `9:16`), optional `image_path`, `output_path`.
+2. `generate_image` — `prompt`, optional `aspect_ratio`, `size`, `model`, `output_path`, `output_dir`.
+3. `edit_image` — `prompt`, `image_path` or `image_base64`, `aspect_ratio`, `output_path`, `output_dir`.
+4. `generate_video` — `prompt`, `aspect_ratio` (`16:9` / `9:16`), optional `image_path`, `output_path`, `output_dir`.

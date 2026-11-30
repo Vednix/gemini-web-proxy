@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import crypto from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -59,4 +60,62 @@ export function writeSecretFile(filePath, content) {
 
 export function writeSecretJson(filePath, data) {
   return writeSecretFile(filePath, `${JSON.stringify(data, null, 2)}\n`);
+}
+
+export function envFilePath(env = process.env) {
+  return path.join(defaultConfigDir(env), 'env');
+}
+
+export function generateApiKey() {
+  return `gw-${crypto.randomBytes(24).toString('base64url')}`;
+}
+
+export function writeEnvValues(updates = {}, filePath = envFilePath()) {
+  const existingLines = existsSync(filePath)
+    ? readFileSync(filePath, 'utf8').split(/\r?\n/)
+    : ['# gemini-web-proxy settings'];
+
+  const pending = new Map(Object.entries(updates));
+  const nextLines = [];
+
+  for (const rawLine of existingLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) {
+      if (trimmed) nextLines.push(rawLine);
+      continue;
+    }
+    const clean = trimmed.startsWith('export ') ? trimmed.slice(7).trim() : trimmed;
+    const eq = clean.indexOf('=');
+    if (eq <= 0) {
+      nextLines.push(rawLine);
+      continue;
+    }
+    const key = clean.slice(0, eq).trim();
+    if (!pending.has(key)) {
+      nextLines.push(rawLine);
+      continue;
+    }
+    const nextVal = pending.get(key);
+    pending.delete(key);
+    if (nextVal !== null && nextVal !== undefined) {
+      nextLines.push(`${key}=${nextVal}`);
+    }
+  }
+
+  for (const [key, val] of pending.entries()) {
+    if (val !== null && val !== undefined) {
+      nextLines.push(`${key}=${val}`);
+    }
+  }
+
+  ensurePrivateDir(path.dirname(filePath));
+  const tmpPath = `${filePath}.tmp.${process.pid}`;
+  writeFileSync(tmpPath, `${nextLines.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
+  renameSync(tmpPath, filePath);
+  try {
+    chmodSync(filePath, 0o600);
+  } catch {
+    // Ignore on platforms where POSIX modes are no-ops
+  }
+  return filePath;
 }

@@ -6,7 +6,6 @@ import test from 'node:test';
 import { AccountPool } from '../src/lib/account-pool.mjs';
 import { loadConfig, parseCliOverrides, resolveAccountConfig } from '../src/lib/config.mjs';
 import { writeSecretJson } from '../src/lib/env.mjs';
-import { MediaStore } from '../src/lib/media-store.mjs';
 import { parseAccountModels } from '../src/lib/models.mjs';
 import { createProxyServer } from '../src/lib/server.mjs';
 import { UsageTracker } from '../src/lib/usage-tracker.mjs';
@@ -122,7 +121,6 @@ test('config & AccountPool support multi-account isolation, quota-aware selectio
     const server = createProxyServer({
       config,
       accountPool: pool,
-      mediaStore: new MediaStore(path.join(tmpDir, 'media')),
     });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const { port } = server.address();

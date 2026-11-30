@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { loadConfig } from '../src/lib/config.mjs';
-import { MediaStore } from '../src/lib/media-store.mjs';
 import { parseAccountModels, parseQuotaStatus } from '../src/lib/models.mjs';
 import { classifyMediaRefusal } from '../src/lib/refusal.mjs';
 import { createProxyServer } from '../src/lib/server.mjs';
@@ -79,7 +78,6 @@ test('server exposes /v1/quota and returns structured 400 content_policy_violati
     engine: fakeEngine,
     getCatalog: async () => catalog,
     refreshCatalog: async () => catalog,
-    mediaStore: new MediaStore(path.join(tmpDir, 'media')),
   });
 
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

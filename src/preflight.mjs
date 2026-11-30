@@ -9,8 +9,31 @@ import { parseAccountModels } from './lib/models.mjs';
 loadEnvFiles();
 
 async function main() {
-  const config = loadConfig(process.env, parseCliOverrides(process.argv.slice(2)));
+  const argv = process.argv.slice(2);
+  const args = new Set(argv);
+  const config = loadConfig(process.env, parseCliOverrides(argv));
   const nodeMajor = Number(process.versions.node.split('.')[0]);
+
+  if (args.has('--reach')) {
+    let reachable = false;
+    let status = 0;
+    let error = null;
+    try {
+      const res = await fetch('https://gemini.google.com/app', {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+      });
+      status = res.status;
+      reachable = status > 0 && status < 500;
+    } catch (err) {
+      error = err.message;
+    }
+    const ok = nodeMajor >= 22 && reachable;
+    console.log(JSON.stringify({ ok, nodeOk: nodeMajor >= 22, reachable, status, error }, null, 2));
+    process.exitCode = ok ? 0 : 1;
+    return;
+  }
+
   const chromeExe = findChromeExecutable(config.chromePath, config.configDir);
   const session = readJsonSafe(config.sessionFile);
   const hasProfile = existsSync(config.profileDir);

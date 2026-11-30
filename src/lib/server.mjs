@@ -13,10 +13,10 @@ import {
   parseMultipartFormData,
 } from './imagegen.mjs';
 import { createLogger } from './log.mjs';
-import { filterModels, parseSelectionList } from './model-filter.mjs';
+import { filterModels, resolveVisibleModels } from './model-filter.mjs';
 import { resolveModelRequest, toOpenAIModelObject } from './models.mjs';
 import { estimatePromptTokens, estimateTextTokens } from './sanitize.mjs';
-import { readCustomSystemPrompt } from './system-prompt.mjs';
+import { resolveSystemPrompt } from './system-prompt.mjs';
 import { UsageTracker } from './usage-tracker.mjs';
 import { generateVideo, listVideoModels } from './videogen.mjs';
 
@@ -236,7 +236,6 @@ export function createProxyServer({
   engine = null,
   getCatalog = null,
   refreshCatalog = null,
-  mediaStore,
   logger = createLogger('proxy', config?.debug),
 }) {
   const pool =
@@ -252,7 +251,6 @@ export function createProxyServer({
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || `${config.host}:${config.port}`}`);
     const pathname = reqUrl.pathname;
     const method = req.method || 'GET';
-    const originBaseUrl = `http://${req.headers.host || `${config.host}:${config.port}`}`;
     const headerAccount = String(req.headers['x-gemini-account'] || reqUrl.searchParams.get('account') || '').trim();
 
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -262,22 +260,6 @@ export function createProxyServer({
     if (method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
-      return;
-    }
-
-    if (method === 'GET' && pathname.startsWith('/v1/media/')) {
-      const id = decodeURIComponent(pathname.slice('/v1/media/'.length));
-      const media = mediaStore?.readMedia(id);
-      if (!media) {
-        sendJson(res, 404, { error: { message: 'Media not found', type: 'not_found_error' } });
-        return;
-      }
-      res.writeHead(200, {
-        'Content-Type': media.mimeType,
-        'Content-Length': media.buffer.length,
-        'Cache-Control': 'private, max-age=3600',
-      });
-      res.end(media.buffer);
       return;
     }
 
@@ -371,10 +353,9 @@ export function createProxyServer({
         const showAll = reqUrl.searchParams.get('all') === '1';
         const target = headerAccount ? pool.getSlot(headerAccount) : pool.getDefaultSlot();
         const catalog = force ? await target.refreshCatalog() : await target.getCatalog(true);
-        const selected = !showAll
-          ? parseSelectionList(readJsonSafe(`${config.configDir}/selected-models.json`))
-          : [];
-        const visible = filterModels(catalog?.models || [], selected);
+        const visible = showAll
+          ? filterModels(catalog?.models || [], [])
+          : resolveVisibleModels(catalog?.models || [], config);
         sendJson(res, 200, {
           object: 'list',
           data: visible.map(toOpenAIModelObject),
@@ -383,6 +364,10 @@ export function createProxyServer({
       }
 
       if (method === 'GET' && pathname === '/v1/images/models') {
+        if (String(process.env.GEMINI_WEB_IMAGE_MODELS || '').trim().toLowerCase() === 'none') {
+          sendJson(res, 200, { object: 'list', data: [] });
+          return;
+        }
         const target = headerAccount ? pool.getSlot(headerAccount) : pool.getDefaultSlot();
         const catalog = await target.getCatalog(true);
         sendJson(res, 200, listImageModels(catalog));
@@ -390,6 +375,10 @@ export function createProxyServer({
       }
 
       if (method === 'GET' && pathname === '/v1/videos/models') {
+        if (String(process.env.GEMINI_WEB_VIDEO_MODELS || '').trim().toLowerCase() === 'none') {
+          sendJson(res, 200, { object: 'list', data: [] });
+          return;
+        }
         const target = headerAccount ? pool.getSlot(headerAccount) : pool.getDefaultSlot();
         const catalog = await target.getCatalog(true);
         sendJson(res, 200, listVideoModels(catalog));
@@ -406,7 +395,7 @@ export function createProxyServer({
         if (cleanModel) body.model = cleanModel;
         const catalog = await slot.getCatalog(true);
         try {
-          const out = await generateImage({ engine: slot.engine, catalog, mediaStore, body, originBaseUrl });
+          const out = await generateImage({ engine: slot.engine, catalog, body });
           slot.usageTracker.recordRequest({
             endpoint: '/v1/images/generations',
             model: out.gemini_web?.served_model || body.model || 'gemini-image',
@@ -451,11 +440,9 @@ export function createProxyServer({
           const out = await editImage({
             engine: slot.engine,
             catalog,
-            mediaStore,
             fields,
             files,
             body,
-            originBaseUrl,
           });
           slot.usageTracker.recordRequest({
             endpoint: '/v1/images/edits',
@@ -488,7 +475,7 @@ export function createProxyServer({
         if (cleanModel) body.model = cleanModel;
         const catalog = await slot.getCatalog(true);
         try {
-          const out = await generateVideo({ engine: slot.engine, catalog, mediaStore, body, originBaseUrl });
+          const out = await generateVideo({ engine: slot.engine, catalog, body });
           slot.usageTracker.recordRequest({
             endpoint: '/v1/videos/generations',
             model: out.gemini_web?.served_model || body.model || 'gemini-video',
@@ -519,11 +506,11 @@ export function createProxyServer({
         });
         const catalog = await slot.getCatalog(true);
         const resolvedModel = resolveModelRequest(catalog, cleanModel, body);
-        const customSystemPrompt = readCustomSystemPrompt(config);
+        const modelLabel = resolvedModel?.id || cleanModel || 'gemini-4-hydrogen-medium';
+        const customSystemPrompt = resolveSystemPrompt(config, modelLabel);
         const stream = Boolean(body.stream);
         const completionId = `chatcmpl_${crypto.randomBytes(12).toString('hex')}`;
         const created = Math.floor(Date.now() / 1000);
-        const modelLabel = resolvedModel?.id || cleanModel || 'gemini-4-hydrogen-medium';
 
         const abortController = new AbortController();
         req.on('close', () => {

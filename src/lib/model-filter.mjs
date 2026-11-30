@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+
 export function parseSelectionList(raw) {
   if (!raw) return [];
   if (Array.isArray(raw)) return raw.map((s) => String(s).trim()).filter(Boolean);
@@ -5,6 +8,60 @@ export function parseSelectionList(raw) {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+export function parseNumbers(input, max) {
+  const clean = String(input || '').trim();
+  if (!clean) return null;
+  const picked = new Set();
+  for (const part of clean.split(',')) {
+    const token = part.trim();
+    if (!token) continue;
+    const range = /^(\d+)-(\d+)$/.exec(token);
+    if (range) {
+      const start = Number(range[1]);
+      const end = Number(range[2]);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end > max || start > end) {
+        return null;
+      }
+      for (let i = start; i <= end; i++) picked.add(i - 1);
+      continue;
+    }
+    if (!/^\d+$/.test(token)) return null;
+    const num = Number(token);
+    if (num < 1 || num > max) return null;
+    picked.add(num - 1);
+  }
+  return picked.size > 0 ? [...picked].sort((a, b) => a - b) : null;
+}
+
+export function resolveVisibleModels(catalogModels = [], config = {}, env = process.env) {
+  const unlocked = (catalogModels || []).filter((m) => m.unlocked !== false);
+  const envSpec = String(env?.GEMINI_WEB_MODELS || '').trim();
+  if (envSpec) {
+    const lower = envSpec.toLowerCase();
+    if (lower === 'none') return [];
+    if (lower === 'all') return unlocked;
+    if (lower === 'thinking') {
+      return unlocked.filter((m) => m.thinkingLevel === 'high' || m.id.endsWith('-high'));
+    }
+    if (lower === 'fast') {
+      return unlocked.filter((m) => m.id === 'gemini-4-auto' || m.id.endsWith('-low') || m.id.endsWith('-medium'));
+    }
+    return filterModels(unlocked, parseSelectionList(envSpec));
+  }
+  if (config?.configDir) {
+    const legacyPath = path.join(config.configDir, 'selected-models.json');
+    if (existsSync(legacyPath)) {
+      try {
+        const list = parseSelectionList(JSON.parse(readFileSync(legacyPath, 'utf8')));
+        if (list.length > 0) return filterModels(unlocked, list);
+      } catch {
+        // Ignore corrupt legacy filter file
+      }
+    }
+  }
+  return unlocked;
 }
 
 export function filterModels(models = [], selectedIds = []) {

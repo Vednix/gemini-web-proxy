@@ -26,9 +26,10 @@ Unlock whatever Gemini Web tier your signed-in Google account holds — includin
 - **Reasoning / Thinking Control**: Exposes explicit `-low`, `-medium`, and `-high` model slugs plus OpenAI `reasoning_effort`, streaming `delta.reasoning_content` live over SSE.
 - **OpenCode Tool-Calling Emulation**: JSON envelope (`status`, `content`, `tool_calls`) with Code-Mode wrapper filtering, history re-serialization, final-turn reminders, lenient JSON repair, JSON Schema validation, and automatic single-turn retry.
 - **Multimodal Vision & Document Uploads**: Stages OpenAI `image_url` (base64 PNG/JPEG/WebP) and `file` / `input_file` (PDFs/documents) cleanly into Gemini's composer uploader.
-- **Image & Video Generation + Media Refusal Handling**: OpenAI `/v1/images/generations`, `/v1/images/edits`, `/v1/images/models`, `/v1/videos/generations`, `/v1/videos/models`, and `/v1/media/:id` with structured OpenAI error codes for policy refusals (`400 content_policy_violation`) and quota exhaustion (`429 usage_limit_exceeded`).
-- **Built-in MCP Media Server**: `gemini-web-mcp` exposes `generate_image`, `edit_image`, `generate_video`, and `list_media_capabilities` over `stdio` JSON-RPC 2.0.
+- **Image & Video Generation + Media Refusal Handling**: OpenAI `/v1/images/generations`, `/v1/images/edits`, `/v1/images/models`, `/v1/videos/generations`, and `/v1/videos/models` with **stateless in-memory responses** (`b64_json` or `data:` URLs — zero media files stored on the proxy server) and structured OpenAI error codes for policy refusals (`400 content_policy_violation`) and quota exhaustion (`429 usage_limit_exceeded`).
+- **Built-in MCP Media Server**: `gemini-web-mcp` exposes `generate_image`, `edit_image`, `generate_video`, and `list_media_capabilities` over `stdio` JSON-RPC 2.0 and saves output files locally on the agent's machine (`generated-media/` or `output_path`).
 - **Portable Chrome & Smart Linux Login (`X11` / `noVNC`)**: Downloads isolated Chrome for Testing (`gemini-web-browser --install`) and automatically picks direct desktop windows, MobaXterm / `ssh -X` X11 forwarding (`--x11`), or localhost-only `Xtigervnc` + browser `noVNC` (`--vnc`).
+- **One-Liner Installers & Gemini Control Menu**: Install globally via `install.ps1` / `install.sh` (optional background service + Linux `linger` + `--public` LAN/AI-router API key), then manage everything anytime via `gemini-web-proxy` or the Start Menu `"Gemini Web Proxy"`.
 
 ---
 
@@ -57,40 +58,36 @@ Measured baselines across real Windows 11 and headless Debian 12 VMs:
 
 ## Quickstart
 
-### 1. Windows (PowerShell)
+### 1. Windows 10/11 (PowerShell One-Liner — No Admin Needed)
 
 ```powershell
-git clone https://github.com/Vednix/gemini-web-proxy.git
-cd gemini-web-proxy
-.\install.ps1
-# Or auto-download Portable Chrome if Chrome/Edge isn't installed:
-.\install.ps1 -PortableChrome
+irm https://raw.githubusercontent.com/Vednix/gemini-web-proxy/main/install.ps1 | iex
 ```
 
-Start the proxy server:
+Run it again or open **"Gemini Web Proxy"** from the Start Menu for the control panel (connection URLs & AI router setup, accounts & RAM limit, model visibility, system prompts, logs, diagnostics, updates, uninstall).
+
+To expose the proxy to other LAN/VPN devices or AI routers with an auto-generated `gw-...` API key:
 
 ```powershell
-node src/proxy.mjs
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Vednix/gemini-web-proxy/main/install.ps1))) -Public
 ```
 
-### 2. Linux Desktop (Debian / Ubuntu)
+### 2. Linux / macOS One-Liner (Desktop or Headless Server)
 
 ```bash
-git clone https://github.com/Vednix/gemini-web-proxy.git
-cd gemini-web-proxy
-./install.sh
-node src/proxy.mjs
+curl -fsSL https://raw.githubusercontent.com/Vednix/gemini-web-proxy/main/install.sh | sh
 ```
 
-### 3. Linux Server over SSH (MobaXterm X11 vs PuTTY / OpenSSH `noVNC`)
-
-`install.sh --install-deps --portable-chrome` installs Chromium shared libs, `xauth`, `tigervnc-standalone-server`, `novnc`, `python3-websockify`, and Chrome for Testing (`linux64`):
+Or on a headless Debian/Ubuntu server with Chromium runtime libs, TigerVNC, `noVNC`, and background `systemd --user` + `linger` (stays running after SSH logout) for LAN/AI routers:
 
 ```bash
-git clone https://github.com/Vednix/gemini-web-proxy.git
-cd gemini-web-proxy
-./install.sh --install-deps --portable-chrome
-node src/login.mjs
+curl -fsSL https://raw.githubusercontent.com/Vednix/gemini-web-proxy/main/install.sh | sh -s -- --install-deps --portable-chrome --public --linger
+```
+
+Reopen the interactive menu anytime by running:
+
+```bash
+gemini-web-proxy
 ```
 
 `gemini-web-login` detects your Linux display context automatically:
@@ -171,11 +168,10 @@ node src/proxy.mjs
 - `GET /v1/models` — OpenAI model list filtered to unlocked models (`?refresh=1`, `?all=1`)
 - `POST /v1/chat/completions` — OpenAI chat completions (SSE & non-streaming, `reasoning_content`, `reasoning_effort`, tool-calling, images, PDFs; returns `x-ratelimit-*` and `x-gemini-account` headers)
 - `GET /v1/images/models` — Supported image capabilities & aspect ratios
-- `POST /v1/images/generations` — Generate images (`b64_json` / local URL)
-- `POST /v1/images/edits` — Edit images (JSON base64 or `multipart/form-data`)
+- `POST /v1/images/generations` — Generate images statelessly (`b64_json` default, or `data:` URL when `response_format: "url"`)
+- `POST /v1/images/edits` — Edit images statelessly (JSON base64 or `multipart/form-data`)
 - `GET /v1/videos/models` — Supported video capabilities & aspect ratios
-- `POST /v1/videos/generations` — Generate videos (`mp4`, text-to-video & reference-image-to-video)
-- `GET /v1/media/:id` — Retrieve generated images/videos stored in local media cache
+- `POST /v1/videos/generations` — Generate videos statelessly (`b64_json` or `data:` URL; zero files stored on proxy disk)
 
 ---
 

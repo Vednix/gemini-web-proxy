@@ -9,7 +9,6 @@ import { loadConfig, readJsonSafe } from '../src/lib/config.mjs';
 import { writeSecretJson } from '../src/lib/env.mjs';
 import { fetchAccountStatus } from '../src/lib/http.mjs';
 import { loadEnvFiles } from '../src/lib/load-env.mjs';
-import { MediaStore } from '../src/lib/media-store.mjs';
 import { parseAccountModels } from '../src/lib/models.mjs';
 import { createProxyServer } from '../src/lib/server.mjs';
 
@@ -163,13 +162,12 @@ async function testMcpOverStdio(port, apiKey) {
 
 async function run() {
   const baseConfig = loadConfig();
-  const tmpMediaDir = mkdtempSync(path.join(os.tmpdir(), 'gwp-smoke-media-'));
+  const tmpStateDir = mkdtempSync(path.join(os.tmpdir(), 'gwp-smoke-state-'));
   const config = {
     ...baseConfig,
     host: '127.0.0.1',
     port: 0,
-    mediaDir: tmpMediaDir,
-    usageFile: path.join(tmpMediaDir, 'usage.json'),
+    usageFile: path.join(tmpStateDir, 'usage.json'),
     temporaryChat: true,
     requestTimeoutMs: Number(process.env.GEMINI_WEB_TIMEOUT_MS || 90000),
     debug: process.env.GEMINI_WEB_DEBUG === '1',
@@ -195,13 +193,11 @@ async function run() {
   }
 
   const engine = new BrowserEngine(config);
-  const mediaStore = new MediaStore(tmpMediaDir);
   const server = createProxyServer({
     config,
     engine,
     getCatalog,
     refreshCatalog,
-    mediaStore,
   });
 
   await refreshCatalog();
@@ -381,7 +377,7 @@ async function run() {
     assert.match(vision.choices[0].message.content, /red|vermelh|crimson/i);
     console.log(`   OK: Vision response="${vision.choices[0].message.content.trim()}"`);
 
-    console.log('6. Testing /v1/images/generations + /v1/media/:id...');
+    console.log('6. Testing stateless /v1/images/generations (b64_json)...');
     const imgRes = await (
       await fetch(`${baseUrl}/v1/images/generations`, {
         method: 'POST',
@@ -396,9 +392,7 @@ async function run() {
     assert.ok(imgRes.data?.[0]?.b64_json, 'Expected generated image b64_json');
     const imgBuf = Buffer.from(imgRes.data[0].b64_json, 'base64');
     assert.ok(imgBuf.length > 1024, `Expected image > 1 KB, got ${imgBuf.length}`);
-    const mediaFetch = await fetch(imgRes.data[0].url);
-    assert.equal(mediaFetch.status, 200);
-    console.log(`   OK: generated ${imgBuf.length} bytes at ${imgRes.data[0].url}`);
+    console.log(`   OK: generated ${imgBuf.length} bytes (${imgRes.data[0].mime_type || 'image'}) in memory`);
 
     console.log('7. Testing stdio MCP media server against live proxy...');
     const mcpCaps = await testMcpOverStdio(port, config.apiKey);
@@ -408,7 +402,7 @@ async function run() {
   } finally {
     await new Promise((r) => server.close(r));
     await engine.close().catch(() => {});
-    rmSync(tmpMediaDir, { recursive: true, force: true });
+    rmSync(tmpStateDir, { recursive: true, force: true });
   }
 }
 

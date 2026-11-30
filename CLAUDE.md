@@ -21,7 +21,7 @@ This repository implements **`gemini-web-proxy`**, a zero-dependency Node.js (`>
 ## File Map
 
 - Entrypoints: `src/proxy.mjs`, `src/login.mjs`, `src/accounts.mjs`, `src/browser.mjs`, `src/sync.mjs`, `src/doctor.mjs`, `src/preflight.mjs`, `src/choose-models.mjs`, `src/set-system-prompt.mjs`, `src/mcp-media.mjs`
-- Libraries (`src/lib/`): `env.mjs`, `load-env.mjs`, `config.mjs`, `log.mjs`, `http.mjs`, `proto.mjs`, `models.mjs`, `model-filter.mjs`, `cdp.mjs`, `portable-chrome.mjs`, `vnc-login.mjs`, `browser-signin.mjs`, `browser-engine.mjs`, `usage-tracker.mjs`, `account-pool.mjs`, `sanitize.mjs`, `lenient-json.mjs`, `system-prompt.mjs`, `emulate.mjs`, `refusal.mjs`, `media-store.mjs`, `imagegen.mjs`, `videogen.mjs`, `server.mjs`, `mcp.mjs`
+- Libraries (`src/lib/`): `env.mjs`, `load-env.mjs`, `config.mjs`, `log.mjs`, `http.mjs`, `proto.mjs`, `models.mjs`, `model-filter.mjs`, `cdp.mjs`, `portable-chrome.mjs`, `vnc-login.mjs`, `browser-signin.mjs`, `browser-engine.mjs`, `usage-tracker.mjs`, `account-pool.mjs`, `sanitize.mjs`, `lenient-json.mjs`, `system-prompt.mjs`, `emulate.mjs`, `refusal.mjs`, `imagegen.mjs`, `videogen.mjs`, `server.mjs`, `mcp.mjs`, `tui.mjs`, `report.mjs`
 - Tests: `test/*.test.mjs` (offline unit suite) and `test/smoke.mjs` (live end-to-end verification)
 
 ## Testing & Multi-Account Invariants
