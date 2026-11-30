@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import './lib/load-env.mjs';
+import { loadEnvFiles } from './lib/load-env.mjs';
+loadEnvFiles();
 import { existsSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import { interactiveSignIn, refreshSessionFromProfile } from './lib/browser-signin.mjs';

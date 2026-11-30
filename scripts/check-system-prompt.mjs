@@ -6,7 +6,8 @@
  *   node scripts/check-system-prompt.mjs [--base-url http://127.0.0.1:4458/v1]
  *                                        [--api-key KEY] [--only id1,id2] [--runs 3]
  */
-import '../src/lib/load-env.mjs';
+import { loadEnvFiles } from '../src/lib/load-env.mjs';
+loadEnvFiles();
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => {

@@ -7,7 +7,8 @@
  *
  * Exits with 3 ("Back") when cancelled without saving so installer menus skip restart.
  */
-import './lib/load-env.mjs';
+import { loadEnvFiles } from './lib/load-env.mjs';
+loadEnvFiles();
 import { existsSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, readJsonSafe } from './lib/config.mjs';

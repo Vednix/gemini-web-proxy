@@ -48,3 +48,7 @@ export function loadEnvFiles(env = process.env) {
     }
   }
 }
+
+if (!process.env.NODE_TEST_CONTEXT) {
+  loadEnvFiles();
+}

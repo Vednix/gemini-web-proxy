@@ -5,7 +5,8 @@
  * OpenCode drift. Prints human-readable [ok]/[x]/[i] lines by default,
  * JSON with `--json`, and privacy-redacted reports with `--report` / `--report-only`.
  */
-import './lib/load-env.mjs';
+import { loadEnvFiles } from './lib/load-env.mjs';
+loadEnvFiles();
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -13,8 +14,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findChromeExecutable } from './lib/browser-signin.mjs';
 import { loadConfig, parseCliOverrides, readJsonSafe } from './lib/config.mjs';
-import { writeSecretFile } from './lib/env.mjs';
-import { fetchAccountStatus } from './lib/http.mjs';
+import { writeSecretFile, writeSecretJson } from './lib/env.mjs';
+import { fetchAccountStatus, fetchGoogleAccountIdentity } from './lib/http.mjs';
 import { configDrift, describeDrift, resolveVisibleModels } from './lib/model-filter.mjs';
 import { parseAccountModels } from './lib/models.mjs';
 import { findInstalledPortableChrome } from './lib/portable-chrome.mjs';
@@ -105,7 +106,22 @@ async function main() {
       activeCatalog = parseAccountModels(account.otAQ7b, account.jSf9Qc);
       liveTier = activeCatalog.tier;
       liveStatus = 'verified-live';
+      if (account.email || session.expired) {
+        if (account.email) session.email = account.email;
+        if (account.accountName) session.accountName = account.accountName;
+        delete session.expired;
+        try { writeSecretJson(config.sessionFile, session); } catch {}
+      }
+      if (session.email) {
+        activeCatalog.email = session.email;
+        try { writeSecretJson(config.modelsCacheFile, activeCatalog); } catch {}
+      }
     } catch (err) {
+      const id = await fetchGoogleAccountIdentity(session, 6000);
+      if (id.email) session.email = id.email;
+      if (id.name) session.accountName = id.name;
+      session.expired = true;
+      try { writeSecretJson(config.sessionFile, session); } catch {}
       liveStatus = 'error';
       liveError = err.message;
     }
@@ -191,7 +207,7 @@ async function main() {
     const five = activeCatalog?.quota?.fiveHour;
     const emailPrefix = session?.email || activeCatalog?.email ? `${session?.email || activeCatalog?.email} | ` : '';
     const quotaDetail = five ? `${liveTier} | 5h quota ${five.remaining}/${five.total} (${five.remainingPercent}%)` : liveTier || '';
-    check(liveStatus === 'verified-live', 'Google Gemini Web session is live', liveStatus === 'verified-live' ? `${emailPrefix}${quotaDetail}` : liveError, 'Run `node src/login.mjs`');
+    check(liveStatus === 'verified-live', 'Google Gemini Web session is live', `${emailPrefix}${liveStatus === 'verified-live' ? quotaDetail : liveError}`, 'Run `node src/login.mjs`');
   }
 
   check(

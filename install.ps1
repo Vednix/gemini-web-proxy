@@ -400,9 +400,13 @@ function Get-AccountSummary {
       if ($s.cookies -and $s.cookies.Count -gt 0) {
         $c = if (Test-Path $ModelsCacheFile) { Get-Content -Raw $ModelsCacheFile | ConvertFrom-Json } else { $null }
         $em = if ($s.email) { "$($s.email), " } elseif ($c -and $c.email) { "$($c.email), " } else { '' }
-        $t = if ($c -and $c.tier) { $c.tier } else { 'signed in' }
-        $q = if ($c -and $c.quota -and $c.quota.fiveHour) { ", 5h $($c.quota.fiveHour.remaining)/$($c.quota.fiveHour.total)" } else { '' }
-        $items += "default (${em}${t}${q})"
+        if ($s.expired -eq $true) {
+          $items += "default (${em}session expired - pick 3)"
+        } else {
+          $t = if ($c -and $c.tier) { $c.tier } else { 'signed in' }
+          $q = if ($c -and $c.quota -and $c.quota.fiveHour) { ", 5h $($c.quota.fiveHour.remaining)/$($c.quota.fiveHour.total)" } else { '' }
+          $items += "default (${em}${t}${q})"
+        }
       }
     } catch {}
   }
@@ -417,8 +421,12 @@ function Get-AccountSummary {
             $cf = Join-Path $dir.FullName 'models-cache.json'
             $c = if (Test-Path $cf) { Get-Content -Raw $cf | ConvertFrom-Json } else { $null }
             $em = if ($s.email) { "$($s.email), " } elseif ($c -and $c.email) { "$($c.email), " } else { '' }
-            $t = if ($c -and $c.tier) { $c.tier } else { 'signed in' }
-            $items += "$($dir.Name) (${em}${t})"
+            if ($s.expired -eq $true) {
+              $items += "$($dir.Name) (${em}session expired)"
+            } else {
+              $t = if ($c -and $c.tier) { $c.tier } else { 'signed in' }
+              $items += "$($dir.Name) (${em}${t})"
+            }
           }
         } catch {}
       }
@@ -450,7 +458,10 @@ function Show-Details {
   }
   if ($keyValue) { Row 'API key' $keyValue } else { Row 'API key' 'none needed' 'White' '(enter any placeholder if required by app)' }
   Row 'Models' 'gemini-4-hydrogen-medium / gemini-4-neon-high' 'White' '(see GET /v1/models)'
-  if ($summary) { Row 'Accounts' $summary } else { Row 'Accounts' 'not signed in yet' 'Yellow' }
+  if ($summary) {
+    $acColor = if ($summary -match 'session expired') { 'Yellow' } else { 'White' }
+    Row 'Accounts' $summary $acColor
+  } else { Row 'Accounts' 'not signed in yet' 'Yellow' }
   Row 'Usage API' 'GET /v1/usage  |  GET /v1/quota  |  GET /v1/accounts'
   Write-Host ''
   Dim 'Stateless media: images & videos return in memory (b64_json / data: URL); zero media stored on proxy.'
@@ -642,7 +653,11 @@ function Copy-Code([string]$Source) {
 function Invoke-Sync {
   $opencode = Get-Command opencode -ErrorAction SilentlyContinue
   if (-not $opencode -and -not (Test-Path $OpenCodeConfig)) { return }
-  $code = Invoke-Node -Quiet -Arguments @((Join-Path $InstallDir 'src\sync.mjs'), '--config', $OpenCodeConfig)
+  $pVal = Get-Setting 'GEMINI_WEB_PORT'; if (-not $pVal) { $pVal = '4458' }
+  $kVal = Get-Setting 'GEMINI_WEB_API_KEY'
+  $syncArgs = @((Join-Path $InstallDir 'src\sync.mjs'), '--config', $OpenCodeConfig, '--base-url', "http://127.0.0.1:${pVal}/v1")
+  if ($kVal) { $syncArgs += @('--api-key', $kVal) }
+  $code = Invoke-Node -Quiet -Arguments $syncArgs
   if ($code -eq 0) { Ok 'OpenCode synced (models + gemini-web-media MCP)' }
 }
 
@@ -750,7 +765,10 @@ function Show-Menu {
   $summary = Get-AccountSummary
   Banner
   Write-Host ''
-  if ($summary) { Row 'Accounts' $summary } else { Row 'Accounts' 'not signed in' 'Yellow' }
+  if ($summary) {
+    $acColor = if ($summary -match 'session expired') { 'Yellow' } else { 'White' }
+    Row 'Accounts' $summary $acColor
+  } else { Row 'Accounts' 'not signed in' 'Yellow' }
   $menuHost = Get-Setting 'GEMINI_WEB_HOST'; if (-not $menuHost) { $menuHost = '127.0.0.1' }
   $menuPort = Get-Setting 'GEMINI_WEB_PORT'; if (-not $menuPort) { $menuPort = '4458' }
   Row 'Address' "${menuHost}:${menuPort}"
@@ -846,7 +864,24 @@ function Show-Menu {
         if ($p.ExitCode -eq 0) { Restart-Proxy } elseif ($p.ExitCode -eq 3) { $script:SkipPause = $true }
       } else { Show-Log }
     }
-    '11' { Install-All $false $false $true; $script:UpdateState = $null }
+    '11' {
+      $freshSource = Get-Source $true
+      $freshInstaller = Join-Path $freshSource 'install.ps1'
+      if (Test-Path $freshInstaller) {
+        Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$freshInstaller`"", '-Update') -NoNewWindow -Wait -PassThru | Out-Null
+      } else {
+        Install-All $false $false $true
+      }
+      if ($script:TempDir -and (Test-Path $script:TempDir)) { Remove-Item $script:TempDir -Recurse -Force -ErrorAction SilentlyContinue; $script:TempDir = $null }
+      $script:UpdateState = $null
+      Write-Host ''
+      Read-Host '  Press Enter to open the updated menu' | Out-Null
+      $reloaded = Join-Path $InstallDir 'install.ps1'
+      if (Test-Path $reloaded) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $reloaded
+        $script:MenuDone = $true; $script:Quit = $true; return
+      }
+    }
     '12' {
       $removeData = Confirm-Uninstall
       if ($null -ne $removeData) {
@@ -872,7 +907,7 @@ function Main {
   $version = Read-InstalledVersion
   if ($version -and -not $env:GEMINI_WEB_BRANCH) { $script:RepoBranch = $version.Branch }
   if ($installed) { Get-NodeMajor | Out-Null }
-  if ($Update) { Install-All $false ([bool]$Login) $true; return }
+  if ($Update) { Install-All $false ([bool]$Login) $true; $script:Quit = $true; return }
   $anyOption = $Public -or $ListenHost -or $Port -gt 0 -or $ApiKey -or $Login -or $PortableChrome -or $Yes -or $SkipCheck -or $NoAutostart
   if ($installed -and $Interactive -and -not $anyOption) {
     $script:MenuDone = $false

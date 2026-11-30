@@ -7,7 +7,7 @@ import {
 } from './lib/browser-signin.mjs';
 import { loadConfig, parseCliOverrides, readJsonSafe } from './lib/config.mjs';
 import { writeSecretJson } from './lib/env.mjs';
-import { fetchAccountStatus } from './lib/http.mjs';
+import { fetchAccountStatus, fetchGoogleAccountIdentity } from './lib/http.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
 import { parseAccountModels } from './lib/models.mjs';
 import { createTui } from './lib/tui.mjs';
@@ -46,29 +46,37 @@ Options:
       process.exitCode = 2;
       return;
     }
-    const account = await fetchAccountStatus(session, 'en', 12000);
-    const catalog = parseAccountModels(account.otAQ7b, account.jSf9Qc);
-    if (account.email && (session.email !== account.email || (account.accountName && session.accountName !== account.accountName))) {
-      session.email = account.email;
+    try {
+      const account = await fetchAccountStatus(session, 'en', 12000);
+      const catalog = parseAccountModels(account.otAQ7b, account.jSf9Qc);
+      if (account.email) session.email = account.email;
       if (account.accountName) session.accountName = account.accountName;
+      delete session.expired;
       writeSecretJson(config.sessionFile, session);
+      if (session.email) catalog.email = session.email;
+      if (session.accountName) catalog.accountName = session.accountName;
+      writeSecretJson(config.modelsCacheFile, catalog);
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            email: session.email || null,
+            tier: catalog.tier,
+            quota: catalog.quota || null,
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    } catch (err) {
+      const identity = await fetchGoogleAccountIdentity(session, 6000);
+      if (identity.email) session.email = identity.email;
+      if (identity.name) session.accountName = identity.name;
+      session.expired = true;
+      writeSecretJson(config.sessionFile, session);
+      throw err;
     }
-    if (session.email) catalog.email = session.email;
-    if (session.accountName) catalog.accountName = session.accountName;
-    writeSecretJson(config.modelsCacheFile, catalog);
-    console.log(
-      JSON.stringify(
-        {
-          ok: true,
-          email: session.email || null,
-          tier: catalog.tier,
-          quota: catalog.quota || null,
-        },
-        null,
-        2,
-      ),
-    );
-    return;
   }
 
   if (args.has('--status')) {

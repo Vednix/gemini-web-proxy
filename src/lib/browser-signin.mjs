@@ -227,11 +227,10 @@ export async function refreshSessionFromProfile(config, options = {}) {
 
     const account = await fetchAccountStatus(session, 'en');
     const catalog = parseAccountModels(account.otAQ7b, account.jSf9Qc);
-    if (account.email) {
-      session.email = account.email;
-      if (account.accountName) session.accountName = account.accountName;
-      writeSecretJson(config.sessionFile, session);
-    }
+    delete session.expired;
+    if (account.email) session.email = account.email;
+    if (account.accountName) session.accountName = account.accountName;
+    writeSecretJson(config.sessionFile, session);
     if (session.email) catalog.email = session.email;
     if (session.accountName) catalog.accountName = session.accountName;
     writeSecretJson(config.modelsCacheFile, catalog);
@@ -429,6 +428,7 @@ export async function importSessionBundle(config, inPath, options = {}) {
   if (!session?.cookies?.length) {
     throw new Error('Invalid session bundle: missing cookies.');
   }
+  delete session.expired;
   writeSecretJson(config.sessionFile, session);
 
   // Hydrate browser profile if Chrome is available so BrowserEngine works seamlessly
@@ -441,11 +441,10 @@ export async function importSessionBundle(config, inPath, options = {}) {
 
   const account = await fetchAccountStatus(session, 'en');
   const catalog = parseAccountModels(account.otAQ7b, account.jSf9Qc);
-  if (account.email) {
-    session.email = account.email;
-    if (account.accountName) session.accountName = account.accountName;
-    writeSecretJson(config.sessionFile, session);
-  }
+  delete session.expired;
+  if (account.email) session.email = account.email;
+  if (account.accountName) session.accountName = account.accountName;
+  writeSecretJson(config.sessionFile, session);
   if (session.email) catalog.email = session.email;
   if (session.accountName) catalog.accountName = session.accountName;
   writeSecretJson(config.modelsCacheFile, catalog);

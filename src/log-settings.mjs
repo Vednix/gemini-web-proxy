@@ -6,7 +6,8 @@
  * Exits with 0 when log level changed (installer menus restart the proxy),
  * with 3 ("Back" or no restart required).
  */
-import './lib/load-env.mjs';
+import { loadEnvFiles } from './lib/load-env.mjs';
+loadEnvFiles();
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { LOG_LEVELS, loadConfig, logLevelFrom } from './lib/config.mjs';

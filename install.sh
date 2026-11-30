@@ -572,18 +572,21 @@ account_summary_text() {
     const read = (p) => { try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch { return null; } };
     const items = [];
     const s0 = read(defSess), c0 = read(defCache);
-    if (s0 && Array.isArray(s0.cookies) && s0.cookies.length) items.push({ id: "default", em: s0.email || c0?.email || "", tier: c0?.tier || "signed in", q: c0?.quota?.fiveHour });
+    if (s0 && Array.isArray(s0.cookies) && s0.cookies.length) items.push({ id: "default", em: s0.email || c0?.email || "", exp: Boolean(s0.expired), tier: c0?.tier || "signed in", q: c0?.quota?.fiveHour });
     const acctsDir = path.join(cfgDir, "accounts");
     if (fs.existsSync(acctsDir)) {
       for (const e of fs.readdirSync(acctsDir, { withFileTypes: true })) {
         if (!e.isDirectory()) continue;
         const s = read(path.join(acctsDir, e.name, "session.json"));
         const c = read(path.join(acctsDir, e.name, "models-cache.json"));
-        if (s && Array.isArray(s.cookies) && s.cookies.length) items.push({ id: e.name, em: s.email || c?.email || "", tier: c?.tier || "signed in", q: c?.quota?.fiveHour });
+        if (s && Array.isArray(s.cookies) && s.cookies.length) items.push({ id: e.name, em: s.email || c?.email || "", exp: Boolean(s.expired), tier: c?.tier || "signed in", q: c?.quota?.fiveHour });
       }
     }
     if (!items.length) process.exit(1);
-    const out = items.map((x) => x.id + " (" + (x.em ? x.em + ", " : "") + x.tier + (x.q ? ", 5h " + x.q.remaining + "/" + x.q.total : "") + ")").join(", ");
+    const out = items.map((x) => {
+      if (x.exp) return x.id + " (" + (x.em ? x.em + ", " : "") + "session expired - pick 3)";
+      return x.id + " (" + (x.em ? x.em + ", " : "") + x.tier + (x.q ? ", 5h " + x.q.remaining + "/" + x.q.total : "") + ")";
+    }).join(", ");
     process.stdout.write(out);
   ' "$CONFIG_DIR" "$SESSION_FILE" "$CACHE_FILE" 2>/dev/null
 }
@@ -601,6 +604,16 @@ sign_in() {
     node "$@" </dev/tty
   else
     node "$@"
+  fi
+}
+
+run_sync() {
+  sync_port=$(env_get GEMINI_WEB_PORT); sync_port=${sync_port:-4458}
+  sync_key=$(env_get GEMINI_WEB_API_KEY)
+  if [ -n "$sync_key" ]; then
+    node "$INSTALL_DIR/src/sync.mjs" --config "$CONFIG_FILE" --base-url "http://127.0.0.1:$sync_port/v1" --api-key "$sync_key" "$@" >/dev/null || true
+  else
+    node "$INSTALL_DIR/src/sync.mjs" --config "$CONFIG_FILE" --base-url "http://127.0.0.1:$sync_port/v1" "$@" >/dev/null || true
   fi
 }
 
@@ -899,13 +912,13 @@ if [ "$INSTALLED" = 1 ] && [ "$ACTION" != update ] && [ "$ARGC" = 0 ] && [ "$TTY
          CAN_GO_BACK=0
          [ "$WENT_BACK" = 0 ] || continue
          restart_checked
-         if [ -f "$CONFIG_FILE" ]; then node "$INSTALL_DIR/src/sync.mjs" --config "$CONFIG_FILE" >/dev/null || true; fi
+         if [ -f "$CONFIG_FILE" ]; then run_sync; fi
          show_details ;;
       6) section "Which models should your apps see?"
          set +e; node "$INSTALL_DIR/src/choose-models.mjs" </dev/tty; code=$?; set -e
          if [ "$code" = 0 ]; then
            restart_checked
-           if [ -f "$CONFIG_FILE" ]; then node "$INSTALL_DIR/src/sync.mjs" --config "$CONFIG_FILE" >/dev/null || true; fi
+           if [ -f "$CONFIG_FILE" ]; then run_sync; fi
          elif [ "$code" = 3 ]; then continue; fi ;;
       7) section "System prompt"
          set +e; node "$INSTALL_DIR/src/set-system-prompt.mjs" </dev/tty; code=$?; set -e
@@ -920,9 +933,20 @@ if [ "$INSTALLED" = 1 ] && [ "$ACTION" != update ] && [ "$ARGC" = 0 ] && [ "$TTY
             set +e; node "$INSTALL_DIR/src/log-settings.mjs" --log-file "$LOG_FILE" </dev/tty; code=$?; set -e
             if [ "$code" = 0 ]; then restart_checked; elif [ "$code" = 3 ]; then continue; fi
           else show_logs; fi ;;
-      11) MODE=update
-         step "1/6" "Node.js & Browser"; ok "Node.js $(node -v)"
-         break ;;
+      11) if have git; then
+            CLONE_UPD=$(mktemp -d)
+            step "2/6" "Download"
+            if git clone --depth 1 ${REPO_BRANCH:+-b "$REPO_BRANCH"} "$REPO_URL" "$CLONE_UPD" >/dev/null 2>&1 || git clone --depth 1 "$REPO_URL" "$CLONE_UPD" >/dev/null 2>&1; then
+              sh "$CLONE_UPD/install.sh" --update </dev/tty
+              rm -rf "$CLONE_UPD"
+              ask "  Press Enter to open the updated menu " ""
+              exec sh "$INSTALL_DIR/install.sh" </dev/tty
+            fi
+            rm -rf "$CLONE_UPD"
+          fi
+          MODE=update
+          step "1/6" "Node.js & Browser"; ok "Node.js $(node -v)"
+          break ;;
       12) if yesno "Uninstall Gemini Web Proxy? [y/N] " n; then
             if yesno "Also delete accounts, cookies, Portable Chrome & settings? [y/N] " n; then PURGE=1; fi
             uninstall
@@ -999,9 +1023,9 @@ if [ "$SYNC" = auto ]; then
 fi
 if [ "$SYNC" = 1 ]; then
   if [ "$DEFAULT" = 1 ]; then
-    node "$INSTALL_DIR/src/sync.mjs" --config "$CONFIG_FILE" --default >/dev/null || true
+    run_sync --default
   else
-    node "$INSTALL_DIR/src/sync.mjs" --config "$CONFIG_FILE" >/dev/null || true
+    run_sync
   fi
   ok "synced OpenCode config ($CONFIG_FILE)"
 else
