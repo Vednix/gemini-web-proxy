@@ -1021,7 +1021,7 @@ fi
 
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR" 2>/dev/null || true
-for item in src scripts packaging docs package.json README.md AGENTS.md CLAUDE.md LICENSE install.sh install.ps1; do
+for item in src scripts skills packaging docs package.json README.md AGENTS.md CLAUDE.md LICENSE install.sh install.ps1; do
   [ -e "$SOURCE_DIR/$item" ] || continue
   rm -rf "${INSTALL_DIR:?}/$item"
   cp -R "$SOURCE_DIR/$item" "$INSTALL_DIR/$item"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gemini Web Proxy"
+  short_description: "Generate and edit images and videos through a Gemini Web proxy"
+  default_prompt: "Use $gemini to generate an image through my Gemini Web proxy, save it in this project and show it here."

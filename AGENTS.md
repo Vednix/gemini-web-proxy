@@ -142,7 +142,7 @@ All offline unit tests pass (`node --test test/*.test.mjs`). The following live 
    - Video generation code (`src/lib/videogen.mjs` + `_selectMediaTool('video')`) is implemented, but was not run against live Gemini Web after the AI Pro 5-hour quota depleted to `0`. Verify live `.mp4` extraction in `_scrapeDomMediaUrls` / `proto.mjs` once quota resets and confirm `fetchMediaBase64()` downloads the MP4 cleanly.
 3. **Interactive Linux `install.sh` Smoke Check**:
    - Verify the updated `3) Sign in` (`--menu-signin`), `4) Accounts` numbered deletion, and `0) Back` direct-return flow interactively on Linux (`systemd --user` + SSH/noVNC).
-4. **Optional Ecosystem Parity with `venice-web-proxy`**:
-   - Add `skills/gemini/` (optional Codex/Claude skill wrappers for CLI media calls) and `scripts/stress/` multi-turn tool stress runner if desired.
+4. **Optional Ecosystem Parity with `venice-web-proxy`**: `skills/gemini/` (SKILL.md + `scripts/gemini_media.py`, stdlib-only: configure/health/quota/models/text-models/chat/generate/edit/video) added 2026-11-30; read-only commands verified against the live proxy. Not installed into the user's `~/.codex/skills` (user wanted to decide that). Remaining:
+   - `scripts/stress/` multi-turn tool stress runner (OpenCode/Codex sessions) if desired.
 5. **Physical macOS Check (`install.sh` + `launchd`)**:
    - Marked untested in `README.md`; remains unverified on Apple Silicon / Intel hardware.

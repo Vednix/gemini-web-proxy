@@ -644,7 +644,7 @@ function Copy-Code([string]$Source) {
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
   $marker = Join-Path $InstallDir '.removing'
   if (Test-Path $marker) { Remove-Item $marker -Force }
-  foreach ($item in @('src', 'scripts', 'packaging', 'docs', 'package.json', 'README.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE', 'install.ps1', 'install.sh')) {
+  foreach ($item in @('src', 'scripts', 'skills', 'packaging', 'docs', 'package.json', 'README.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE', 'install.ps1', 'install.sh')) {
     $from = Join-Path $Source $item
     if (-not (Test-Path $from)) { continue }
     $to = Join-Path $InstallDir $item

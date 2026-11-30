@@ -175,6 +175,22 @@ node src/proxy.mjs
 
 ---
 
+## Agent Skill (Codex / Claude Code)
+
+[`skills/gemini/`](skills/gemini/SKILL.md) is an optional skill, the counterpart of the `venice` skill of `venice-web-proxy`: the agent runs `scripts/gemini_media.py` (Python 3.9+, standard library only) to generate or edit images, make Veo videos, check the pooled quota or list models through this proxy. Files are saved in the agent's project (`./generated-images/`, `./generated-videos/`); the proxy keeps nothing.
+
+Install it by copying the folder:
+
+```powershell
+Copy-Item -Recurse "$env:LOCALAPPDATA\gemini-web-proxy\skills\gemini" "$env:USERPROFILE\.codex\skills\gemini"
+```
+
+```sh
+cp -r ~/.local/share/gemini-web-proxy/skills/gemini ~/.codex/skills/gemini   # or ~/.claude/skills/gemini
+```
+
+The built-in MCP server (`gemini-web-mcp`) offers the same media tools natively; use the skill when the client has no MCP support or you prefer shell-driven calls.
+
 ## Environment Variables
 
 Optional configuration can be stored in `<configDir>/env` (`%APPDATA%\gemini-web-proxy\env` on Windows, `~/.config/gemini-web-proxy/env` on Linux/macOS):
