@@ -70,6 +70,8 @@ export function describePool(slots = []) {
       engineRunning: Boolean(slot.engine?.started),
       busy: Boolean(slot.engine?.activeTurn),
       inflight: Number(slot.inflight) || 0,
+      recentStalls: recentStalls(slot),
+      degraded: recentStalls(slot) >= DEGRADED_STALLS,
       tabsOpen: Array.isArray(slot.engine?.tabs) ? slot.engine.tabs.length : 0,
       maxTabs: Number(slot.engine?.maxTabs) || 1,
       quota: cat?.quota || slot.usageTracker?.state?.latestQuota || null,
@@ -98,6 +100,23 @@ export function slotLoad(slot) {
   const inflight = Math.max(Number(slot?.inflight) || 0, slot?.engine?.activeTurn ? 1 : 0);
   const capacity = Math.max(1, Number(slot?.engine?.maxTabs) || 1);
   return inflight / capacity;
+}
+
+export const STALL_WINDOW_MS = 30 * 60 * 1000;
+export const DEGRADED_STALLS = 2;
+
+/** Remember that a turn stalled on this account (kept for STALL_WINDOW_MS). */
+export function recordSlotStall(slot, now = Date.now()) {
+  if (!slot) return;
+  slot.stallTimes = [...(slot.stallTimes || []).filter((t) => now - t < STALL_WINDOW_MS), now];
+}
+
+/**
+ * Stalls in the last 30 minutes. An aged profile stalls repeatedly (measured 2026-11-30), so
+ * routing prefers accounts with fewer recent stalls and /health flags DEGRADED_STALLS+ as degraded.
+ */
+export function recentStalls(slot, now = Date.now()) {
+  return (slot?.stallTimes || []).filter((t) => now - t < STALL_WINDOW_MS).length;
 }
 
 export class AccountPool {
@@ -306,12 +325,12 @@ export class AccountPool {
           const scored = candidates.map((s) => ({
             slot: s,
             busy: slotLoad(s),
+            stalls: recentStalls(s),
             rem: s.catalogCache?.quota?.fiveHour?.remaining ?? 1,
           }));
-          scored.sort((a, b) => a.busy - b.busy || b.rem - a.rem);
-          const topBusy = scored[0].busy;
-          const topRem = scored[0].rem;
-          const tied = scored.filter((item) => item.busy === topBusy && item.rem === topRem);
+          scored.sort((a, b) => a.busy - b.busy || a.stalls - b.stalls || b.rem - a.rem);
+          const top = scored[0];
+          const tied = scored.filter((item) => item.busy === top.busy && item.stalls === top.stalls && item.rem === top.rem);
           chosen = tied[this.roundRobinIdx % tied.length].slot;
           this.roundRobinIdx = (this.roundRobinIdx + 1) % 1_000_000;
         }

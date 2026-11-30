@@ -12,7 +12,7 @@ import {
   listImageModels,
   parseMultipartFormData,
 } from './imagegen.mjs';
-import { describePool, slotLoad } from './account-pool.mjs';
+import { describePool, recentStalls, recordSlotStall, slotLoad } from './account-pool.mjs';
 import { createLogger, excerpt } from './log.mjs';
 import { filterModels, resolveVisibleModels } from './model-filter.mjs';
 import { normalizeCatalogModels, resolveModelRequest, toOpenAIModelObject } from './models.mjs';
@@ -178,6 +178,7 @@ async function runTurnWithImageFallback({
         err?.code === 'gemini_no_response' && !answered && !stallRetried && !abortController.signal.aborted;
       if (stalled) {
         stallRetried = true;
+        recordSlotStall(activeSlot);
         const stalledOn = activeSlot.accountId;
         activeSlot = pickStallAlternate(pool, activeSlot) || activeSlot;
         const fallback = resolveStallFallback(config, activeSlot, currentModel);
@@ -236,7 +237,7 @@ function pickStallAlternate(pool, current) {
       (s.catalogCache?.quota?.fiveHour?.remaining ?? 1) > 0 &&
       slotLoad(s) < 1,
   );
-  candidates.sort((a, b) => slotLoad(a) - slotLoad(b));
+  candidates.sort((a, b) => slotLoad(a) - slotLoad(b) || recentStalls(a) - recentStalls(b));
   return candidates[0] || null;
 }
 
@@ -505,6 +506,9 @@ export function createProxyServer({
             engineRunning: a.engineRunning,
             busy: a.busy,
             inflight: a.inflight,
+            recentStalls: a.recentStalls,
+            // Repeated stalls usually mean an aged profile: re-sign in with a clean profile (menu 3).
+            degraded: a.degraded,
             tabsOpen: a.tabsOpen,
             maxTabs: a.maxTabs,
             fiveHour: a.quota?.fiveHour

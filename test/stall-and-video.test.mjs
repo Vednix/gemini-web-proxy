@@ -141,3 +141,38 @@ test('a video turn that times out reopens the conversation and reports what Gemi
   );
   assert.equal(reopened, 'c_late');
 });
+
+test('accounts that stall repeatedly are de-prioritised and flagged as degraded', async () => {
+  const { recordSlotStall, recentStalls, describePool, STALL_WINDOW_MS } = await import('../src/lib/account-pool.mjs');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gwp-degraded-'));
+  const fakeEngine = () => ({ maxTabs: 1, started: true, activeTurn: null, async close() {} });
+  try {
+    for (const id of ['default', 'work']) {
+      writeSecretJson(resolveAccountPaths(dir, id).sessionFile, { cookies: [{ name: '__Secure-1PSID', value: id }] });
+      writeSecretJson(resolveAccountPaths(dir, id).modelsCacheFile, proCatalog());
+    }
+    const pool = new AccountPool(loadConfig({ GEMINI_WEB_CONFIG_DIR: dir }), {
+      accountIds: ['default', 'work'],
+      engineFactory: fakeEngine,
+      maxActiveBrowsers: 2,
+      logger: silentLogger,
+    });
+    const slotA = pool.getSlot('default');
+    const now = Date.now();
+    recordSlotStall(slotA, now - STALL_WINDOW_MS - 1000);
+    assert.equal(recentStalls(slotA, now), 0, 'old stalls expire');
+    recordSlotStall(slotA, now);
+    recordSlotStall(slotA, now);
+    assert.equal(recentStalls(slotA, now), 2);
+    for (let i = 0; i < 4; i++) {
+      const { slot, release } = await pool.acquireSlot({ modelField: 'gemini-4-hydrogen' });
+      assert.equal(slot.accountId, 'work', 'idle healthy account preferred over the stalling one');
+      release();
+    }
+    const status = describePool(pool.getAllSlots());
+    assert.equal(status.accounts.find((a) => a.accountId === 'default').degraded, true);
+    assert.equal(status.accounts.find((a) => a.accountId === 'work').degraded, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
