@@ -185,7 +185,8 @@ Optional configuration can be stored in `<configDir>/env` (`%APPDATA%\gemini-web
 | `GEMINI_WEB_PORT` | `4458` | Bind port for HTTP proxy |
 | `GEMINI_WEB_API_KEY` | _(unset)_ | Optional Bearer / `x-api-key` secret verified in constant time |
 | `GEMINI_WEB_ACCOUNT` | `default` | Active account profile ID (stores data in `accounts/<id>/` when not `default`) |
-| `GEMINI_WEB_ACCOUNTS` | _(unset)_ | Comma-separated pool of accounts served on one port (`default,work`) |
+| `GEMINI_WEB_ACCOUNTS` | _(unset = every signed-in account)_ | Comma-separated pool of accounts served on one port (`default,work`) |
+| `GEMINI_WEB_TABS_PER_ACCOUNT` | `2` | Parallel Gemini tabs per account (one Chromium each) |
 | `GEMINI_WEB_ACCOUNT_STRATEGY` | `quota-aware` | Pool selection strategy (`quota-aware`, `round-robin`, `manual`) |
 | `GEMINI_WEB_MAX_ACTIVE_BROWSERS` | `1` | Max concurrent Chromium instances kept warm across pooled accounts |
 | `GEMINI_WEB_IDLE_HIBERNATE_MS` | `0` | Optional milliseconds before idling Chromium closes automatically (`0` disables timer) |
@@ -195,6 +196,8 @@ Optional configuration can be stored in `<configDir>/env` (`%APPDATA%\gemini-web
 | `GEMINI_WEB_TEMP_CHAT` | `1` | Set `0` to persist API turns in Gemini Web chat history |
 | `GEMINI_WEB_NO_SANDBOX` | `0` | Set `1` to add `--no-sandbox` on Linux (auto-enabled when running as root) |
 | `GEMINI_WEB_TIMEOUT_MS` | `300000` | Default per-turn generation timeout in milliseconds |
+| `GEMINI_WEB_FIRST_FRAME_TIMEOUT_MS` | `90000` | Cancel + retry a turn that receives no reply content in this window |
+| `GEMINI_WEB_STALL_FALLBACK` | `gemini-4-hydrogen` | Model used once when the requested one stalls (`off` disables) |
 | `GEMINI_WEB_DEBUG` | `0` | Set `1` for verbose redacted stderr logging |
 
 ---

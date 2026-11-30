@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Stalled-turn watchdog, tab recovery & Neon fallback** (2026-11-30):
+  - Gemini Web sometimes accepts a prompt, sends the conversation-id frame and then goes silent (seen on `gemini-4-neon` for hours on 2026-11-30, and intermittently on Hydrogen). A content watchdog (`GEMINI_WEB_FIRST_FRAME_TIMEOUT_MS`, default `90000`, `+1s` per 4k prompt chars, doubled for images, off for video) cancels such turns with `503 gemini_no_response` instead of waiting the full 300s.
+  - A stalled turn is retried once on a reloaded tab: on `GEMINI_WEB_STALL_FALLBACK` (default `gemini-4-hydrogen`, same `reasoning_effort`) when the stalled model differs, otherwise on the same model. Fallbacks are explicit: `X-Gemini-Fallback-From` header and `gemini_web.fallback_from` (also in the last SSE chunk).
+  - After any failed, stalled or cancelled turn the tab clicks Stop and reloads a clean `/app` (previously the stuck reply locked the mode menu and the next request silently ran on the previous model). Model switches are now verified against the mode button and retried once.
+  - Streaming responses now report the served model in the final chunk (`gemini_web`).
+- **Parallel tabs per account** (`GEMINI_WEB_TABS_PER_ACCOUNT`, default `2`, max `6`): one Chromium per account hosts several Gemini tabs opened on demand, so turns for the same account run in parallel (~0.3 GB RAM per extra tab, included in the RAM advisor). A broken extra tab is closed without restarting the browser.
+- **Automatic multi-account pool & summed quotas**: with `GEMINI_WEB_ACCOUNTS` unset the proxy now serves every signed-in account on the one port (previously only `default` unless the variable was written). `GET /health` and `GET /v1/quota` (without `X-Gemini-Account`) report the summed 5h/weekly windows (2 x AI Pro = 4,800 / 96,768) plus a per-account breakdown. Simultaneous requests are spread by in-flight load reserved at routing time.
+- Chromium now launches on `about:blank` so Gemini loads once, after the interceptor is installed.
+
 - **Canonical Model IDs, `reasoning_effort`, & Enriched `/v1/models` Contract**:
   - Unified unlocked Gemini models to one canonical ID per family (`gemini-4-auto`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`) controlled via `reasoning_effort` (`low`/`medium`/`high`) and OpenCode `variants`, while keeping `-low`/`-medium`/`-high` ID suffixes as request aliases.
   - Added empirical safe context windows (`window`: `500k` for Gemini 4, `128k` for Auto, `105k` live-verified for `3.5 Flash-Lite`), `capabilities`, `architecture`, and `supported_parameters` to `GET /v1/models` and [docs/MODELS.md](docs/MODELS.md).

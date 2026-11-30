@@ -1,5 +1,6 @@
 import { BrowserEngine } from './browser-engine.mjs';
 import {
+  discoverSignedInAccountIds,
   listConfiguredAccountIds,
   maskEmail,
   readJsonSafe,
@@ -12,17 +13,108 @@ import { createLogger } from './log.mjs';
 import { normalizeCatalogModels, parseAccountModels } from './models.mjs';
 import { UsageTracker } from './usage-tracker.mjs';
 
+function sumWindow(windows) {
+  const valid = windows.filter((w) => w && Number.isFinite(Number(w.total)) && Number(w.total) > 0);
+  if (valid.length === 0) return null;
+  const total = valid.reduce((acc, w) => acc + Number(w.total), 0);
+  const remaining = valid.reduce((acc, w) => acc + Math.max(0, Number(w.remaining) || 0), 0);
+  const resets = valid.map((w) => w.resetAt).filter(Boolean).sort();
+  return {
+    remaining,
+    total,
+    usedFraction: total > 0 ? Number((1 - remaining / total).toFixed(4)) : 0,
+    remainingPercent: total > 0 ? Number(((remaining / total) * 100).toFixed(1)) : 0,
+    // Earliest reset among the pooled accounts: the first moment capacity comes back.
+    resetAt: resets[0] || null,
+    accounts: valid.length,
+  };
+}
+
+/**
+ * Sum the 5-hour and weekly compute-unit windows of several accounts (two Google AI Pro accounts
+ * => 4,800 units per 5h). Returns null when no account has a known quota.
+ */
+export function aggregateQuotas(quotas = []) {
+  const list = quotas.filter(Boolean);
+  if (list.length === 0) return null;
+  const fiveHour = sumWindow(list.map((q) => q.fiveHour));
+  const weekly = sumWindow(list.map((q) => q.weekly));
+  if (!fiveHour && !weekly) return null;
+  return { pooled: true, accounts: list.length, fiveHour, weekly };
+}
+
+/** Add up numeric usage counters (requests, tokens, compute units) across accounts. */
+export function sumUsageTotals(totalsList = []) {
+  const out = {};
+  for (const totals of totalsList) {
+    for (const [k, v] of Object.entries(totals || {})) {
+      if (typeof v === 'number' && Number.isFinite(v)) out[k] = (out[k] || 0) + v;
+    }
+  }
+  return out;
+}
+
+/**
+ * Pool-wide view of any slot list: per-account quota/usage plus summed windows. Emails are raw
+ * here; callers mask them (maskEmail) and never put them on unauthenticated routes.
+ */
+export function describePool(slots = []) {
+  const accounts = slots.map((slot) => {
+    const session = slot.config?.sessionFile ? readJsonSafe(slot.config.sessionFile) : null;
+    const cat = slot.catalogCache;
+    return {
+      accountId: slot.accountId,
+      email: session?.email || cat?.email || null,
+      tier: cat?.tier || slot.usageTracker?.state?.tier || null,
+      authenticated: Boolean(session?.cookies?.length),
+      engineRunning: Boolean(slot.engine?.started),
+      busy: Boolean(slot.engine?.activeTurn),
+      inflight: Number(slot.inflight) || 0,
+      tabsOpen: Array.isArray(slot.engine?.tabs) ? slot.engine.tabs.length : 0,
+      maxTabs: Number(slot.engine?.maxTabs) || 1,
+      quota: cat?.quota || slot.usageTracker?.state?.latestQuota || null,
+      updatedAt: cat?.updatedAt || null,
+      usageTotals: slot.usageTracker?.getSummary?.().totals || {},
+    };
+  });
+  // An account without a session file on disk can still be live in tests/fallback pools.
+  const live = accounts.some((a) => a.authenticated) ? accounts.filter((a) => a.authenticated) : accounts;
+  const tiers = [...new Set(live.map((a) => a.tier).filter(Boolean))];
+  return {
+    accounts,
+    accountsCount: accounts.length,
+    authenticatedCount: accounts.filter((a) => a.authenticated).length,
+    tier: tiers.length === 0 ? null : tiers.length === 1 ? tiers[0] : 'mixed',
+    quota: aggregateQuotas(live.map((a) => a.quota)),
+    usageTotals: sumUsageTotals(accounts.map((a) => a.usageTotals)),
+  };
+}
+
+/**
+ * Fraction of a slot's parallel capacity in use: requests routed there and not finished yet
+ * (reserved at acquire time, not at turn start) divided by its Gemini tabs. 0 = idle, >= 1 = full.
+ */
+export function slotLoad(slot) {
+  const inflight = Math.max(Number(slot?.inflight) || 0, slot?.engine?.activeTurn ? 1 : 0);
+  const capacity = Math.max(1, Number(slot?.engine?.maxTabs) || 1);
+  return inflight / capacity;
+}
+
 export class AccountPool {
   constructor(baseConfig, options = {}) {
     this.baseConfig = baseConfig;
     this.log = options.logger || createLogger('account-pool', baseConfig?.debug);
     this.maxActiveBrowsers = Number(options.maxActiveBrowsers ?? baseConfig.maxActiveBrowsers ?? 2) || 2;
     this.strategy = options.strategy || baseConfig?.accountStrategy || 'quota-aware';
+    // Explicit list (GEMINI_WEB_ACCOUNTS) > one pinned account (--account) > every signed-in account on disk.
     const requestedIds = options.accountIds?.length
       ? options.accountIds
       : baseConfig.accountsList?.length
         ? baseConfig.accountsList
-        : [baseConfig.accountId || 'default'];
+        : baseConfig.accountExplicit || !baseConfig.configDir
+          ? [baseConfig.accountId || 'default']
+          : discoverSignedInAccountIds(baseConfig.configDir);
+    this.autoDiscovered = !options.accountIds?.length && !baseConfig.accountsList?.length && !baseConfig.accountExplicit;
 
     this.slots = new Map();
     for (const rawId of requestedIds) {
@@ -121,7 +213,7 @@ export class AccountPool {
   async enforceMaxActiveBrowsers(targetSlot) {
     if (this.maxActiveBrowsers <= 0) return;
     const running = [...this.slots.values()].filter(
-      (s) => s !== targetSlot && s.engine?.started && !s.engine?.activeTurn,
+      (s) => s !== targetSlot && s.engine?.started && slotLoad(s) === 0,
     );
     const totalRunningIfStarted =
       [...this.slots.values()].filter((s) => s !== targetSlot && s.engine?.started).length +
@@ -185,7 +277,7 @@ export class AccountPool {
           chosen = pool[0];
         } else if (this.strategy === 'round-robin') {
           if (this.maxActiveBrowsers > 1) {
-            const idle = candidates.filter((s) => !s.engine?.activeTurn);
+            const idle = candidates.filter((s) => slotLoad(s) === 0);
             const rrPool = idle.length > 0 ? idle : candidates;
             chosen = rrPool[this.roundRobinIdx % rrPool.length];
           } else {
@@ -194,7 +286,7 @@ export class AccountPool {
           this.roundRobinIdx = (this.roundRobinIdx + 1) % 1_000_000;
         } else if (this.maxActiveBrowsers <= 1) {
           // On a single-browser budget, stick to the already warm & idle healthy account to avoid cold-starting Chrome
-          const warmIdle = candidates.find((s) => s.engine?.started && !s.engine?.activeTurn);
+          const warmIdle = candidates.find((s) => s.engine?.started && slotLoad(s) === 0);
           if (warmIdle) {
             chosen = warmIdle;
           } else {
@@ -209,10 +301,11 @@ export class AccountPool {
             this.roundRobinIdx = (this.roundRobinIdx + 1) % 1_000_000;
           }
         } else {
-          // Multiple browsers allowed: prefer idle healthy slots first, then highest remaining 5h quota
+          // Multiple browsers allowed: prefer the least-loaded healthy slot (requests already routed
+          // there count, so simultaneous requests spread across accounts), then highest 5h quota.
           const scored = candidates.map((s) => ({
             slot: s,
-            busy: s.engine?.activeTurn ? 1 : 0,
+            busy: slotLoad(s),
             rem: s.catalogCache?.quota?.fiveHour?.remaining ?? 1,
           }));
           scored.sort((a, b) => a.busy - b.busy || b.rem - a.rem);
@@ -226,8 +319,20 @@ export class AccountPool {
     }
 
     chosen.lastUsedAt = Date.now();
-    await this.enforceMaxActiveBrowsers(chosen);
-    return { slot: chosen, cleanModel };
+    chosen.inflight = (Number(chosen.inflight) || 0) + 1;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      chosen.inflight = Math.max(0, (Number(chosen.inflight) || 1) - 1);
+    };
+    try {
+      await this.enforceMaxActiveBrowsers(chosen);
+    } catch (err) {
+      release();
+      throw err;
+    }
+    return { slot: chosen, cleanModel, release };
   }
 
   async listAccountsSummary() {
@@ -250,6 +355,11 @@ export class AccountPool {
       });
     }
     return out;
+  }
+
+  /** Pool-wide view: per-account quota plus the summed windows (used by /health and /v1/quota). */
+  pooledStatus() {
+    return describePool(this.getAllSlots());
   }
 
   async closeAll() {

@@ -102,9 +102,10 @@ test/
 
 ## 4. Architecture & Protocol Pitfalls (Learned from Live Debugging)
 
-1. **Per-Account Request Serialization vs Multi-Account Concurrency (and Multi-Tab Roadmap)**:
-   - Each Google account owns one Chromium instance driving one composer DOM tab via `BrowserEngine.enqueue()`. Concurrent requests targeting the **same account** serialize sequentially by design so simultaneous WebChannel RPC hooks (`this.activeTurn`) and composer DOM writes cannot corrupt each other. Note: Chromium is kept open per account (`--headless=new`) rather than fetching an encrypted token once because every `processSession` turn requires dynamic WAA/BotGuard (`f4`) attestation generated inside the live page session.
-   - True parallel throughput today comes from pooling **2+ Google accounts** (`GEMINI_WEB_ACCOUNTS=default,work` + `GEMINI_WEB_MAX_ACTIVE_BROWSERS>=2`). `AccountPool.acquireSlot()` skips `0`-quota accounts, keeps the warm browser active when `maxActiveBrowsers=1`, and prefers idle healthy accounts when `maxActiveBrowsers>1`. (Future optimization: multiple CDP page targets via `Target.createTarget` within one Chromium instance to parallelize turns on a single account without extra ~1 GB browser processes.)
+1. **Tabs, Accounts & Concurrency (`BrowserEngine` + `GeminiTab` + `AccountPool`)**:
+   - One Chromium per Google account (`BrowserEngine`) hosts up to `GEMINI_WEB_TABS_PER_ACCOUNT` (default `2`, max `6`) Gemini tabs (`GeminiTab`). Each tab owns its CDP session, `__geminiChunk` binding, `activeTurn` and FIFO queue and runs one turn at a time; extra tabs are opened on demand (`Target.createTarget`) only when every open tab is busy. `_reserveTab()` increments `tab.pending` synchronously so simultaneous requests spread over tabs. Chromium is kept open (`--headless=new`, launched on `about:blank`) because every `processSession` turn needs fresh WAA/BotGuard (`f4`) attestation from the live page. Verified live 2026-11-30: two tabs of one account generate in parallel.
+   - With `GEMINI_WEB_ACCOUNTS` unset, `AccountPool` serves **every account with a saved session** (`discoverSignedInAccountIds()`); `--account` / `GEMINI_WEB_ACCOUNT` pins one; an explicit list restricts. `acquireSlot()` reserves `slot.inflight` at routing time (released on response `close`) and ranks by `slotLoad()` = in-flight / tabs, then highest 5h quota; `0`-quota accounts are skipped. `/health` and `/v1/quota` (no `X-Gemini-Account`) return summed windows via `aggregateQuotas()` / `describePool()` plus a per-account breakdown (no emails on unauthenticated `/health`).
+   - **Stalled turns** (2026-11-30): Gemini Web can accept a prompt, emit the conversation-id frame (~1.5s) and then never send content; the page sits on "Stop response". This hit `gemini-4-neon` for hours on both AI Pro accounts **only in the automated Chromium** (the same account answered Neon normally in the user's own Chrome; launch flags, DBSC, CDP `Runtime.enable`, the XHR interceptor, `hl=en` and Temporary Chat were each ruled out), and Hydrogen intermittently with first-content latency swinging 3-65s. Mitigation: content watchdog (`contentWatchdogWindow()`, `GEMINI_WEB_FIRST_FRAME_TIMEOUT_MS` default `90000`) -> `503 gemini_no_response` -> one retry on a reloaded tab, on `GEMINI_WEB_STALL_FALLBACK` (default `gemini-4-hydrogen`, same effort) or the same model (`server.mjs` `runTurnWithImageFallback`). Every failed/stalled/cancelled turn runs `GeminiTab._recoverAfterFailure()` (Stop + fresh `/app`); never click Stop on a just-finished turn (wait `_waitForIdleComposer()` first: clicking the lingering Stop delayed the next reply ~70s). Stalled Neon attempts still consumed 5h quota units.
    - **Update Verification & Low-RAM Safeguards**: `login.mjs --verify` automatically refreshes cookies from `browser-profile/` before marking an account expired, and `accounts.mjs --verify-update` prompts on expired accounts instead of launching Chrome uninvited during `11) Update`. `evaluateHardwareSizing()` in `src/lib/config.mjs` scales `recommendMaxActiveBrowsers()` (`1..8` up to `48+ GB` RAM) and emits yellow warnings in the menu/doctor on low-RAM (`< 1.8 GB` / `< 2.6 GB`) or over-allocated setups.
 2. **Media Download `HTTP 403` Root Cause & Fix**:
    - `window.fetch(url, { credentials: 'include' })` from `https://gemini.google.com/` fails CORS on `work.fife.usercontent.google.com`, and `session.json` only stores `.google.com` cookies while media URLs require `.googleusercontent.com` cookies + `Referer: https://gemini.google.com/`.
@@ -125,7 +126,12 @@ test/
 
 ---
 
-## 5. Open / Next-Agent Verification Checklist (For Claude Opus)
+## 5. Open / Next-Agent Verification Checklist
+
+> Session log: 2026-11-30 Claude Opus took over from Gemini Antigravity (conversation `af911977-603f-47a6-ab10-cccf79fa59fd`). Keep this checklist and section 4 current after every round, even short ones.
+
+0. **Neon in automated Chromium (open, paused by the user)**: re-test `gemini-4-neon` once Google's "high demand" period passes; if it still stalls only under automation while the user's Chrome answers, compare BotGuard/WAA payloads (`req0.1.8.5.1.4`, 2.6 KB) between the two. Video (`/v1/videos/generations`) defaults to `gemini-4-neon` and its only live attempt timed out at 420s during the stall: verify Veo under Hydrogen when the user okays spending video quota.
+
 
 All offline unit tests pass (`node --test test/*.test.mjs`). The following live items remain unverified and should be tackled by the next agent session:
 

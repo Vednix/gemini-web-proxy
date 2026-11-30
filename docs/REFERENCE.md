@@ -37,7 +37,8 @@ node scripts/check-system-prompt.mjs --runs 3
 | `GEMINI_WEB_API_KEY` | _(unset)_ | Bearer / `x-api-key` secret (auto `gw-...` with `--public`) |
 | `GEMINI_WEB_API_KEY_FILE` | _(unset)_ | Alternative path to read API key from first line |
 | `GEMINI_WEB_ACCOUNT` | `default` | Single active account profile ID |
-| `GEMINI_WEB_ACCOUNTS` | _(unset)_ | Comma-separated pool of accounts served on one port |
+| `GEMINI_WEB_ACCOUNTS` | _(unset = every signed-in account)_ | Comma-separated pool of accounts served on one port; unset pools all accounts with a saved session |
+| `GEMINI_WEB_TABS_PER_ACCOUNT` | `2` | Gemini tabs per account inside one Chromium (parallel turns per account, max `6`, ~0.3 GB RAM per extra tab) |
 | `GEMINI_WEB_ACCOUNT_STRATEGY` | `quota-aware` | Routing policy: `quota-aware`, `round-robin`, or `manual` |
 | `GEMINI_WEB_MAX_ACTIVE_BROWSERS` | `2` (or `1` on < 3.5 GB RAM) | Max concurrent warm Chromium instances across pool |
 | `GEMINI_WEB_BROWSER_IDLE_MS` | `600000` | Auto-hibernate idling browser after milliseconds (`0` disables) |
@@ -62,4 +63,6 @@ node scripts/check-system-prompt.mjs --runs 3
 | `GEMINI_WEB_TEMP_CHAT` | `1` | Set `0` to keep chats in Gemini Web sidebar history |
 | `GEMINI_WEB_NO_SANDBOX` | `0` | Set `1` to force `--no-sandbox` on Linux |
 | `GEMINI_WEB_TIMEOUT_MS` | `300000` | Per-turn timeout in ms |
+| `GEMINI_WEB_FIRST_FRAME_TIMEOUT_MS` | `90000` | Cancel a turn when Gemini sends no reply content in this window (`+1s` per 4k prompt chars, x2 for images, off for video; `0` disables) |
+| `GEMINI_WEB_STALL_FALLBACK` | `gemini-4-hydrogen` | Model retried once (same `reasoning_effort`) when the requested one stalls; `off` disables (a stalled model equal to it is retried as-is) |
 | `GEMINI_WEB_DEBUG` | `0` | Set `1` for debug logs and `debug.log` |

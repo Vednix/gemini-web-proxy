@@ -12,6 +12,7 @@ import {
   listImageModels,
   parseMultipartFormData,
 } from './imagegen.mjs';
+import { describePool } from './account-pool.mjs';
 import { createLogger, excerpt } from './log.mjs';
 import { filterModels, resolveVisibleModels } from './model-filter.mjs';
 import { normalizeCatalogModels, resolveModelRequest, toOpenAIModelObject } from './models.mjs';
@@ -71,6 +72,40 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
 
 const MAX_IMAGE_RETRIES = 2;
 
+/**
+ * Model to retry on when the requested one accepted the prompt but never streamed a frame
+ * (Gemini Web "high demand"). Keeps the caller's reasoning effort. Null when disabled, when the
+ * fallback is the same family, or when it is not unlocked on this account.
+ */
+export function resolveStallFallback(config, slot, currentModel) {
+  const target = String(config?.stallFallback || '').trim();
+  if (!target || !currentModel) return null;
+  const catalog = slot?.catalogCache;
+  if (!catalog?.models?.length) return null;
+  let fallback = null;
+  try {
+    fallback = resolveModelRequest(catalog, target, { reasoning_effort: currentModel.thinkingKey || undefined });
+  } catch {
+    return null;
+  }
+  if (!fallback || fallback.unlocked === false) return null;
+  if (fallback.modelId === currentModel.modelId || fallback.family === currentModel.family) return null;
+  return fallback;
+}
+
+function servedInfo(turn, resolvedModel) {
+  const info = {
+    served_model: turn?.servedModelLabel || turn?.effectiveModel?.name || resolvedModel?.name || null,
+    served_model_number: turn?.servedModelNumber ?? null,
+    served_thinking_level: turn?.servedThinkingLevel ?? null,
+  };
+  if (turn?.fallbackFrom) {
+    info.fallback_from = turn.fallbackFrom.id;
+    info.fallback_reason = 'gemini_no_response';
+  }
+  return info;
+}
+
 function isRecoverableImageError(err) {
   const status = Number(err?.statusCode);
   if ([401, 403, 429].includes(status)) return false;
@@ -92,6 +127,9 @@ async function runTurnWithImageFallback({
   onDelta,
 }) {
   const omitted = new Set();
+  let currentModel = resolvedModel;
+  let fallbackFrom = null;
+  let stallRetried = false;
   for (;;) {
     let answered = false;
     const wrappedDelta = onDelta
@@ -105,15 +143,38 @@ async function runTurnWithImageFallback({
 
     try {
       const turn = await slot.engine.generateTurn({
-        model: resolvedModel,
+        model: currentModel,
         prompt: stagedState.prompt,
         attachments: stagedState.staged.attachments,
         temporaryChat: config.temporaryChat,
         signal: abortController.signal,
         ...(wrappedDelta ? { onDelta: wrappedDelta } : {}),
       });
+      turn.effectiveModel = currentModel;
+      turn.fallbackFrom = fallbackFrom;
       return turn;
     } catch (err) {
+      // A stalled turn (prompt accepted, no reply) is retried exactly once on a freshly reloaded
+      // tab: on the configured fallback model when the stalled one differs from it (Neon -> Hydrogen),
+      // otherwise on the same model, since Hydrogen stalls observed so far were transient.
+      const stalled =
+        err?.code === 'gemini_no_response' && !answered && !stallRetried && !abortController.signal.aborted;
+      if (stalled) {
+        stallRetried = true;
+        const fallback = resolveStallFallback(config, slot, currentModel);
+        if (fallback) {
+          logger.warn(
+            `~ ${currentModel.id} never started answering on account "${slot.accountId}"; retrying once on ${fallback.id}[${fallback.thinkingKey || '-'}] (GEMINI_WEB_STALL_FALLBACK=${config.stallFallback}).`,
+          );
+          fallbackFrom = currentModel;
+          currentModel = fallback;
+        } else {
+          logger.warn(
+            `~ ${currentModel.id} never started answering on account "${slot.accountId}"; retrying once on the same model.`,
+          );
+        }
+        continue;
+      }
       const canRetry =
         !answered &&
         omitted.size < MAX_IMAGE_RETRIES &&
@@ -303,7 +364,7 @@ function buildFallbackPool({ config, engine, getCatalog, refreshCatalog }) {
       const cleanModel = modelField?.startsWith(`${accountId}/`)
         ? modelField.slice(accountId.length + 1)
         : modelField;
-      return { slot, cleanModel };
+      return { slot, cleanModel, release: () => {} };
     },
     listAccountsSummary: async () => {
       const cat = await slot.getCatalog(false);
@@ -381,20 +442,43 @@ export function createProxyServer({
         const session = slot.config?.sessionFile ? readJsonSafe(slot.config.sessionFile) : null;
         const unlocked = (catalog?.models || []).filter((m) => m.unlocked !== false);
         const allSlots = pool.getAllSlots();
+        // Without X-Gemini-Account, a multi-account pool reports summed quota/usage (2 x AI Pro = 4,800 per 5h).
+        const pooled = !headerAccount && allSlots.length > 1;
+        const status = describePool(allSlots);
         sendJson(res, 200, {
           ok: true,
           service: 'gemini-web-proxy',
           accountId: slot.accountId,
+          accountIds: allSlots.map((s) => s.accountId),
           accountsCount: allSlots.length,
+          authenticatedAccounts: status.authenticatedCount,
+          pooled,
           activeBrowsers: allSlots.filter((s) => s.engine?.started).length,
           authenticated: Boolean(session?.cookies?.length),
-          tier: catalog?.tier || 'unknown',
+          tier: (pooled ? status.tier : catalog?.tier) || 'unknown',
           engineStarted: Boolean(slot.engine?.started),
           host: config.host,
           port: config.port,
           modelsCount: unlocked.length,
-          quota: catalog?.quota || slot.usageTracker?.state?.latestQuota || null,
-          usage: slot.usageTracker.getSummary().totals,
+          quota: pooled ? status.quota : catalog?.quota || slot.usageTracker?.state?.latestQuota || null,
+          usage: pooled ? status.usageTotals : slot.usageTracker.getSummary().totals,
+          // No emails here: /health is reachable without the API key.
+          accounts: status.accounts.map((a) => ({
+            accountId: a.accountId,
+            tier: a.tier,
+            authenticated: a.authenticated,
+            engineRunning: a.engineRunning,
+            busy: a.busy,
+            inflight: a.inflight,
+            tabsOpen: a.tabsOpen,
+            maxTabs: a.maxTabs,
+            fiveHour: a.quota?.fiveHour
+              ? { remaining: a.quota.fiveHour.remaining, total: a.quota.fiveHour.total, resetAt: a.quota.fiveHour.resetAt || null }
+              : null,
+            weekly: a.quota?.weekly
+              ? { remaining: a.quota.weekly.remaining, total: a.quota.weekly.total, resetAt: a.quota.weekly.resetAt || null }
+              : null,
+          })),
           tools: {
             image: catalog?.tools?.image?.enabled ?? false,
             video: catalog?.tools?.video?.enabled ?? false,
@@ -432,6 +516,31 @@ export function createProxyServer({
 
       if (method === 'GET' && (pathname === '/v1/quota' || pathname === '/quota')) {
         const force = reqUrl.searchParams.get('refresh') === '1';
+        const allSlots = pool.getAllSlots();
+        if (!headerAccount && allSlots.length > 1) {
+          if (force) await Promise.all(allSlots.map((s) => s.refreshCatalog().catch(() => null)));
+          const status = describePool(allSlots);
+          const primaryCatalog = await pool.getDefaultSlot().getCatalog(false).catch(() => null);
+          sendJson(res, 200, {
+            accountId: 'pool',
+            pooled: true,
+            accountIds: allSlots.map((s) => s.accountId),
+            accountsCount: status.accountsCount,
+            authenticatedAccounts: status.authenticatedCount,
+            email: null,
+            tier: status.tier || 'unknown',
+            updatedAt: new Date().toISOString(),
+            quota: status.quota,
+            usageTotals: status.usageTotals,
+            accounts: status.accounts.map((a) => ({ ...a, email: maskEmail(a.email) })),
+            tools: {
+              image: primaryCatalog?.tools?.image?.enabled ?? false,
+              video: primaryCatalog?.tools?.video?.enabled ?? false,
+              music: primaryCatalog?.tools?.music?.enabled ?? false,
+            },
+          });
+          return;
+        }
         const target = headerAccount ? pool.getSlot(headerAccount) : pool.getDefaultSlot();
         if (!target) {
           sendJson(res, 404, { error: { message: `Unknown account "${headerAccount}"`, code: 'unknown_account' } });
@@ -495,10 +604,11 @@ export function createProxyServer({
       if (method === 'POST' && pathname === '/v1/images/generations') {
         const startedAt = Date.now();
         const body = await readJsonBody(req);
-        const { slot, cleanModel } = await pool.acquireSlot({
+        const { slot, cleanModel, release } = await pool.acquireSlot({
           requestedAccount: headerAccount || body.account || '',
           modelField: body.model || '',
         });
+        res.once('close', () => release?.());
         if (cleanModel) body.model = cleanModel;
         const catalog = await slot.getCatalog(true);
         try {
@@ -540,10 +650,11 @@ export function createProxyServer({
           body = await readJsonBody(req);
         }
         const params = body || fields;
-        const { slot, cleanModel } = await pool.acquireSlot({
+        const { slot, cleanModel, release } = await pool.acquireSlot({
           requestedAccount: headerAccount || params.account || '',
           modelField: params.model || '',
         });
+        res.once('close', () => release?.());
         if (cleanModel) params.model = cleanModel;
         const catalog = await slot.getCatalog(true);
         try {
@@ -581,10 +692,11 @@ export function createProxyServer({
       if (method === 'POST' && pathname === '/v1/videos/generations') {
         const startedAt = Date.now();
         const body = await readJsonBody(req);
-        const { slot, cleanModel } = await pool.acquireSlot({
+        const { slot, cleanModel, release } = await pool.acquireSlot({
           requestedAccount: headerAccount || body.account || '',
           modelField: body.model || '',
         });
+        res.once('close', () => release?.());
         if (cleanModel) body.model = cleanModel;
         const catalog = await slot.getCatalog(true);
         try {
@@ -616,10 +728,11 @@ export function createProxyServer({
       if (method === 'POST' && (pathname === '/v1/chat/completions' || pathname === '/chat/completions')) {
         const startedAt = Date.now();
         const body = await readJsonBody(req);
-        const { slot, cleanModel } = await pool.acquireSlot({
+        const { slot, cleanModel, release } = await pool.acquireSlot({
           requestedAccount: headerAccount || body.account || '',
           modelField: body.model || '',
         });
+        res.once('close', () => release?.());
         const catalog = await slot.getCatalog(true);
         const resolvedModel = resolveModelRequest(catalog, cleanModel, body);
         const modelLabel = resolvedModel?.id || cleanModel || 'gemini-4-hydrogen';
@@ -715,7 +828,7 @@ export function createProxyServer({
                 logger.warn(`Retrying turn for ${modelLabel}: ${parsed.retryHint}`);
                 const retryPrompt = `${stagedState.prompt}\n\n[CORRECTION REQUIRED]\n${parsed.retryHint}`;
                 const turn2 = await slot.engine.generateTurn({
-                  model: resolvedModel,
+                  model: turn1.effectiveModel || resolvedModel,
                   prompt: retryPrompt,
                   attachments: stagedState.staged.attachments,
                   temporaryChat: config.temporaryChat,
@@ -742,6 +855,8 @@ export function createProxyServer({
                     }
                   },
                 });
+                turn2.effectiveModel = turn1.effectiveModel;
+                turn2.fallbackFrom = turn1.fallbackFrom;
                 finalTurn = turn2;
                 finalText = turn2.text;
                 totalThoughts += turn2.thoughts || '';
@@ -793,6 +908,8 @@ export function createProxyServer({
                   created,
                   model: modelLabel,
                   choices: [{ index: 0, delta: {}, finish_reason: parsed.finishReason }],
+                  // Headers are already sent when streaming, so the served model travels in the last chunk.
+                  gemini_web: { account_id: slot.accountId, ...servedInfo(finalTurn, resolvedModel) },
                 });
 
                 if (body.stream_options?.include_usage) {
@@ -846,13 +963,16 @@ export function createProxyServer({
           if (parsed.needsRetry && !abortController.signal.aborted) {
             logger.warn(`Retrying non-streaming turn for ${modelLabel}: ${parsed.retryHint}`);
             const retryPrompt = `${stagedState.prompt}\n\n[CORRECTION REQUIRED]\n${parsed.retryHint}`;
+            const firstTurn = turn;
             turn = await slot.engine.generateTurn({
-              model: resolvedModel,
+              model: firstTurn.effectiveModel || resolvedModel,
               prompt: retryPrompt,
               attachments: stagedState.staged.attachments,
               temporaryChat: config.temporaryChat,
               signal: abortController.signal,
             });
+            turn.effectiveModel = firstTurn.effectiveModel;
+            turn.fallbackFrom = firstTurn.fallbackFrom;
             parsed = parseEmulatedResponse(turn.text, stagedState.activeTools, body.tool_choice);
           }
 
@@ -883,6 +1003,7 @@ export function createProxyServer({
 
           const extraHeaders = quotaHeaders(slot, catalog);
           if (turn.servedModelLabel) extraHeaders['X-Gemini-Served-Model'] = turn.servedModelLabel;
+          if (turn.fallbackFrom) extraHeaders['X-Gemini-Fallback-From'] = turn.fallbackFrom.id;
 
           sendJson(
             res,
@@ -906,9 +1027,7 @@ export function createProxyServer({
               },
               gemini_web: {
                 account_id: slot.accountId,
-                served_model: turn.servedModelLabel || resolvedModel?.name || null,
-                served_model_number: turn.servedModelNumber,
-                served_thinking_level: turn.servedThinkingLevel,
+                ...servedInfo(turn, resolvedModel),
               },
             },
             extraHeaders,

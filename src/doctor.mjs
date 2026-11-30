@@ -13,7 +13,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findChromeExecutable } from './lib/browser-signin.mjs';
-import { evaluateHardwareSizing, loadConfig, parseCliOverrides, readJsonSafe } from './lib/config.mjs';
+import {
+  discoverSignedInAccountIds,
+  evaluateHardwareSizing,
+  loadConfig,
+  parseCliOverrides,
+  readJsonSafe,
+} from './lib/config.mjs';
 import { writeSecretFile, writeSecretJson } from './lib/env.mjs';
 import { fetchAccountStatus, fetchGoogleAccountIdentity } from './lib/http.mjs';
 import { configDrift, describeDrift, resolveVisibleModels } from './lib/model-filter.mjs';
@@ -227,7 +233,9 @@ async function main() {
   const sizing = evaluateHardwareSizing({
     totalMemBytes: os.totalmem(),
     maxActiveBrowsers: config.maxActiveBrowsers,
-    pooledCount: config.accountsList?.length || 1,
+    pooledCount:
+      config.accountsList?.length ||
+      (config.accountExplicit ? 1 : discoverSignedInAccountIds(config.configDir).length),
   });
   if (sizing.warning) {
     say(`  ${ui.yellow('[!]')}  ${ui.yellow(sizing.warning)}`);

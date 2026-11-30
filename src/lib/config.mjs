@@ -85,7 +85,31 @@ export function listConfiguredAccountIds(configDir) {
   return ids.length > 0 ? ids : ['default'];
 }
 
+/**
+ * Accounts that have a saved Google session (cookies) on disk, "default" first.
+ * Used as the pool when GEMINI_WEB_ACCOUNTS is unset, so every signed-in account is served on
+ * the one port without extra configuration. Falls back to ["default"].
+ */
+export function discoverSignedInAccountIds(configDir) {
+  const ids = listConfiguredAccountIds(configDir).filter(
+    (id) => readJsonSafe(resolveAccountPaths(configDir, id).sessionFile)?.cookies?.length > 0,
+  );
+  return ids.length > 0 ? ids : ['default'];
+}
+
 export const LOG_LEVELS = ['standard', 'full', 'errors', 'off'];
+
+export const DEFAULT_TABS_PER_ACCOUNT = 2;
+export const MAX_TABS_PER_ACCOUNT = 6;
+/** Approximate RAM of one warm headless Chrome with one Gemini tab, and of each extra tab. */
+export const CHROME_BASE_GB = 1.05;
+export const EXTRA_TAB_GB = 0.3;
+
+export function clampTabsPerAccount(raw) {
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return DEFAULT_TABS_PER_ACCOUNT;
+  return Math.min(MAX_TABS_PER_ACCOUNT, n);
+}
 
 export function logLevelFrom(env = process.env) {
   const level = String(env?.GEMINI_WEB_LOG_LEVEL ?? '').trim().toLowerCase();
@@ -111,20 +135,24 @@ export function loadConfig(env = process.env, overrides = {}) {
   const configDir = defaultConfigDir(env);
   const fileConfig = readJsonSafe(path.join(configDir, 'config.json'), {}) || {};
 
-  const accountId = sanitizeAccountId(
-    overrides.account ?? env.GEMINI_WEB_ACCOUNT ?? fileConfig.account ?? 'default',
-  );
+  const explicitAccount = overrides.account ?? env.GEMINI_WEB_ACCOUNT ?? fileConfig.account ?? null;
+  const accountId = sanitizeAccountId(explicitAccount ?? 'default');
   const scoped = resolveAccountPaths(configDir, accountId);
 
   const portRaw = overrides.port ?? env.GEMINI_WEB_PORT ?? fileConfig.port ?? 4458;
   const port = Number(portRaw);
   const timeoutRaw = env.GEMINI_WEB_TIMEOUT_MS ?? fileConfig.requestTimeoutMs ?? 300000;
+  const firstFrameRaw = env.GEMINI_WEB_FIRST_FRAME_TIMEOUT_MS ?? fileConfig.firstFrameTimeoutMs ?? 90000;
+  const stallFallbackRaw = String(
+    env.GEMINI_WEB_STALL_FALLBACK ?? fileConfig.stallFallback ?? 'gemini-4-hydrogen',
+  ).trim();
   const maxBrowsersRaw =
     overrides.maxActiveBrowsers ??
     env.GEMINI_WEB_MAX_ACTIVE_BROWSERS ??
     fileConfig.maxActiveBrowsers ??
     2;
   const idleMsRaw = env.GEMINI_WEB_BROWSER_IDLE_MS ?? fileConfig.browserIdleMs ?? 600000;
+  const tabsRaw = env.GEMINI_WEB_TABS_PER_ACCOUNT ?? fileConfig.tabsPerAccount ?? DEFAULT_TABS_PER_ACCOUNT;
 
   const rawAccounts = overrides.accounts ?? env.GEMINI_WEB_ACCOUNTS ?? fileConfig.accounts ?? '';
   const accountsList = Array.isArray(rawAccounts)
@@ -147,6 +175,8 @@ export function loadConfig(env = process.env, overrides = {}) {
   return {
     configDir,
     accountId,
+    // true when --account / GEMINI_WEB_ACCOUNT pinned one account: the proxy then serves only it.
+    accountExplicit: Boolean(explicitAccount && String(explicitAccount).trim()),
     accountDir: scoped.accountDir,
     accountsList,
     accountStrategy,
@@ -178,8 +208,16 @@ export function loadConfig(env = process.env, overrides = {}) {
     headless: (env.GEMINI_WEB_HEADLESS ?? (fileConfig.headless === false ? '0' : '1')) !== '0',
     temporaryChat: (env.GEMINI_WEB_TEMP_CHAT ?? (fileConfig.temporaryChat === false ? '0' : '1')) !== '0',
     requestTimeoutMs: Number.isFinite(Number(timeoutRaw)) && Number(timeoutRaw) > 0 ? Number(timeoutRaw) : 300000,
+    // Cancel a turn when Gemini has not streamed a single frame (cid/rid/text) within this window.
+    // 0 disables the watchdog (only requestTimeoutMs applies).
+    firstFrameTimeoutMs:
+      Number.isFinite(Number(firstFrameRaw)) && Number(firstFrameRaw) >= 0 ? Number(firstFrameRaw) : 90000,
+    // Model retried once when the requested model never starts answering ("off" disables).
+    stallFallback: /^(0|off|none|false|no)$/i.test(stallFallbackRaw) ? '' : stallFallbackRaw,
     maxActiveBrowsers: Number.isFinite(Number(maxBrowsersRaw)) && Number(maxBrowsersRaw) > 0 ? Number(maxBrowsersRaw) : 2,
     browserIdleMs: Number.isFinite(Number(idleMsRaw)) && Number(idleMsRaw) >= 0 ? Number(idleMsRaw) : 600000,
+    // Gemini tabs per account inside one Chromium: turns for the same account run in parallel up to this.
+    tabsPerAccount: clampTabsPerAccount(tabsRaw),
     debug: env.GEMINI_WEB_DEBUG === '1' || fileConfig.debug === true,
   };
 }
@@ -224,13 +262,16 @@ export function evaluateHardwareSizing({
   totalMemBytes = os.totalmem(),
   maxActiveBrowsers = 1,
   pooledCount = 1,
+  tabsPerAccount = 1,
 } = {}) {
   const ramGb = (Number(totalMemBytes) || 0) / 1073741824;
   const recommendedMax = recommendMaxActiveBrowsers(totalMemBytes);
   const configuredMax = Math.max(1, Number(maxActiveBrowsers) || 1);
+  const tabs = Math.max(1, Math.min(MAX_TABS_PER_ACCOUNT, Math.floor(Number(tabsPerAccount)) || 1));
+  const perBrowserGb = CHROME_BASE_GB + (tabs - 1) * EXTRA_TAB_GB;
   const effectiveWarm = Math.max(1, Math.min(configuredMax, Math.max(1, Number(pooledCount) || 1)));
-  const configuredPeakGb = Number((0.07 + configuredMax * 1.05).toFixed(1));
-  const estimatedActiveGb = Number((0.07 + effectiveWarm * 1.05).toFixed(1));
+  const configuredPeakGb = Number((0.07 + configuredMax * perBrowserGb).toFixed(1));
+  const estimatedActiveGb = Number((0.07 + effectiveWarm * perBrowserGb).toFixed(1));
 
   let level = 'ok';
   let warning = null;
@@ -250,6 +291,8 @@ export function evaluateHardwareSizing({
 
   return {
     ramGb: Number(ramGb.toFixed(1)),
+    tabsPerAccount: tabs,
+    perBrowserGb: Number(perBrowserGb.toFixed(2)),
     recommendedMax,
     configuredMax,
     effectiveWarm,

@@ -61,13 +61,50 @@ function removeAccountData(configDir, accountId) {
   }
 }
 
+/**
+ * After a sign-in: with no explicit GEMINI_WEB_ACCOUNTS list every signed-in account is already
+ * served on the same port (auto pool), so only an explicit list needs updating.
+ */
+async function joinPoolAfterSignIn(rl, targetId, configDir) {
+  const explicit = String(process.env.GEMINI_WEB_ACCOUNTS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (explicit.length === 0) {
+    const pooled = summarizeAccounts(configDir).filter((s) => s.authenticated).map((s) => s.accountId);
+    if (pooled.length > 1) {
+      console.log(
+        ui.dim(
+          `   All signed-in accounts are served on this port automatically: ${pooled.join(', ')}. (Accounts > 2 restricts the pool.)`,
+        ),
+      );
+    }
+    return;
+  }
+  if (explicit.includes(targetId)) return;
+  const ans = (
+    await rl.question(ui.prompt(`Add "${targetId}" to the pooled accounts [${explicit.join(', ')}]? [Y/n]`, 'Y'))
+  )
+    .trim()
+    .toLowerCase();
+  if (!ans || ans.startsWith('y')) {
+    const next = [...explicit, targetId].join(',');
+    writeEnvValues(
+      {
+        GEMINI_WEB_ACCOUNTS: next,
+        GEMINI_WEB_ACCOUNT_STRATEGY: process.env.GEMINI_WEB_ACCOUNT_STRATEGY || 'quota-aware',
+      },
+      envFilePath(),
+    );
+    process.env.GEMINI_WEB_ACCOUNTS = next;
+  }
+}
+
 async function runMenuSignIn(baseConfig) {
   const rl = lineReader();
   let changed = false;
   try {
-    const recBrowsers = recommendMaxActiveBrowsers(os.totalmem());
     const summaries = summarizeAccounts(baseConfig.configDir);
-    const activeIds = summaries.map((s) => s.accountId);
 
     ui.section('Sign-in & Session Status');
     for (let i = 0; i < summaries.length; i++) {
@@ -108,21 +145,7 @@ async function runMenuSignIn(baseConfig) {
 
     const cfg = loadConfig(process.env, { account: targetId });
     const res = await interactiveSignIn(cfg, {});
-    const nextPool = [...new Set([...summaries.filter((s) => s.authenticated).map((s) => s.accountId), ...activeIds, targetId])];
-    if (nextPool.length > 1) {
-      const joinAns = (await rl.question(ui.prompt(`Enable multi-account pool with [${nextPool.join(', ')}]? [Y/n]`, 'Y'))).trim().toLowerCase();
-      if (!joinAns || joinAns.startsWith('y')) {
-        writeEnvValues(
-          {
-            GEMINI_WEB_ACCOUNTS: nextPool.join(','),
-            GEMINI_WEB_MAX_ACTIVE_BROWSERS: String(Math.max(Number(process.env.GEMINI_WEB_MAX_ACTIVE_BROWSERS || 0) || 0, recBrowsers)),
-            GEMINI_WEB_ACCOUNT_STRATEGY: process.env.GEMINI_WEB_ACCOUNT_STRATEGY || 'quota-aware',
-          },
-          envFilePath(),
-        );
-        process.env.GEMINI_WEB_ACCOUNTS = nextPool.join(',');
-      }
-    }
+    await joinPoolAfterSignIn(rl, targetId, baseConfig.configDir);
     changed = true;
     const signedEmail = res.session?.email || res.catalog?.email;
     console.log(
@@ -281,7 +304,13 @@ async function runInteractive(baseConfig) {
 
     for (;;) {
       const summaries = summarizeAccounts(baseConfig.configDir);
-      const currentPool = process.env.GEMINI_WEB_ACCOUNTS || summaries.map((s) => s.accountId).join(',');
+      // Unset GEMINI_WEB_ACCOUNTS = every signed-in account is pooled (what the proxy serves).
+      const currentPool =
+        process.env.GEMINI_WEB_ACCOUNTS ||
+        summaries
+          .filter((s) => s.authenticated)
+          .map((s) => s.accountId)
+          .join(',');
       const currentStrategy = process.env.GEMINI_WEB_ACCOUNT_STRATEGY || 'quota-aware';
       const currentMax = process.env.GEMINI_WEB_MAX_ACTIVE_BROWSERS || String(baseConfig.maxActiveBrowsers);
       const currentIdleMs = process.env.GEMINI_WEB_BROWSER_IDLE_MS || String(baseConfig.browserIdleMs);
@@ -345,21 +374,7 @@ async function runInteractive(baseConfig) {
         const id = sanitizeAccountId(raw);
         const cfg = loadConfig(process.env, { account: id });
         const res = await interactiveSignIn(cfg, {});
-        const updatedList = [...new Set([...summaries.filter((s) => s.authenticated).map((s) => s.accountId), id])];
-        if (updatedList.length > 1) {
-          const joinAns = (await rl.question(ui.prompt(`Include "${id}" in single-port pool? [Y/n]`, 'Y'))).trim().toLowerCase();
-          if (!joinAns || joinAns.startsWith('y')) {
-            writeEnvValues(
-              {
-                GEMINI_WEB_ACCOUNTS: updatedList.join(','),
-                GEMINI_WEB_MAX_ACTIVE_BROWSERS: String(recBrowsers),
-                GEMINI_WEB_ACCOUNT_STRATEGY: process.env.GEMINI_WEB_ACCOUNT_STRATEGY || 'quota-aware',
-              },
-              envFilePath(),
-            );
-            process.env.GEMINI_WEB_ACCOUNTS = updatedList.join(',');
-          }
-        }
+        await joinPoolAfterSignIn(rl, id, baseConfig.configDir);
         changed = true;
         const signedEmail = res.session?.email || res.catalog?.email;
         console.log(
@@ -371,7 +386,11 @@ async function runInteractive(baseConfig) {
             `   Saved accounts on disk: ${summaries.map((s) => s.accountId).join(', ')} (any account omitted here stays saved and can rejoin anytime)`,
           ),
         );
-        const accts = (await rl.question(ui.prompt('Pooled accounts (comma-separated, blank=single account)', currentPool))).trim();
+        const accts = (
+          await rl.question(
+            ui.prompt('Pooled accounts (comma-separated; type "all" for every signed-in account)', process.env.GEMINI_WEB_ACCOUNTS || 'all'),
+          )
+        ).trim();
         ui.option(1, 'quota-aware', '(Recommended: reuses warm Chrome when max=1; prefers idle + highest-quota accounts when max>=2 & skips 0-quota)');
         ui.option(2, 'round-robin', '(Alternates turns evenly across healthy accounts; best when max-active-browsers >= pooled accounts)');
         ui.option(3, 'manual', '(Uses primary account unless X-Gemini-Account header or <id>/<model> selects another)');
@@ -387,7 +406,7 @@ async function runInteractive(baseConfig) {
         const idleNum = Math.max(0, Number(idleStr) || 0);
 
         const updates = {
-          GEMINI_WEB_ACCOUNTS: accts || null,
+          GEMINI_WEB_ACCOUNTS: !accts || /^all$/i.test(accts) ? null : accts,
           GEMINI_WEB_ACCOUNT_STRATEGY: strategy,
           GEMINI_WEB_MAX_ACTIVE_BROWSERS: String(maxNum),
           GEMINI_WEB_BROWSER_IDLE_MS: String(idleNum),

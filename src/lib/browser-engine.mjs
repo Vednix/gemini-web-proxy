@@ -9,11 +9,51 @@ import {
   linuxServerFlags,
 } from './browser-signin.mjs';
 import { CdpClient, fetchJsonTargets, waitForDevToolsActivePort } from './cdp.mjs';
-import { readJsonSafe } from './config.mjs';
+import { clampTabsPerAccount, readJsonSafe } from './config.mjs';
 import { ensurePrivateDir, writeSecretJson } from './env.mjs';
 import { httpsRequest } from './http.mjs';
 import { createLogger } from './log.mjs';
 import { computeTextDelta, decodeStreamFrame, WebChannelStreamParser } from './proto.mjs';
+
+const APP_URL = 'https://gemini.google.com/app?hl=en';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Word the mode-picker button shows for a model family ("4 Neon" -> "neon"); null when unverifiable. */
+export function modeButtonToken(model) {
+  if (!model) return null;
+  const fam = String(model.family || model.name || '').toLowerCase();
+  for (const token of ['hydrogen', 'neon', 'carbon']) {
+    if (fam.includes(token)) return token;
+  }
+  return null;
+}
+
+/**
+ * How long to wait for the first real content of a turn before declaring it stalled.
+ * Image turns get twice the window; video (Veo) turns rely on the overall timeout only, since
+ * they can stay silent for minutes while rendering. Long prompts get +1s per 4k chars (max +120s)
+ * to cover prefill time.
+ */
+export function contentWatchdogWindow(baseMs, { tool = null, promptChars = 0 } = {}) {
+  const base = Number(baseMs) || 0;
+  if (base <= 0 || tool === 'video' || tool === 'music') return 0;
+  const prefill = Math.min(120000, Math.floor(Math.max(0, promptChars) / 4000) * 1000);
+  return (tool ? base * 2 : base) + prefill;
+}
+
+/** Error raised when Gemini accepted the prompt but never streamed any reply content back. */
+export function createNoResponseError(model, waitedMs) {
+  const label = model?.name || model?.id || 'the selected model';
+  const err = new Error(
+    `${label} did not start answering within ${Math.round(waitedMs / 1000)}s. Gemini Web accepted the prompt ` +
+      'but sent no reply (this happens when Google reports the model as under high demand). The turn was cancelled.',
+  );
+  err.code = 'gemini_no_response';
+  err.errorCode = 'gemini_no_response';
+  err.errorType = 'server_error';
+  err.statusCode = 503;
+  return err;
+}
 
 const PAGE_INTERCEPTOR_SCRIPT = `(() => {
   if (window.__geminiProxyInstalled) return;
@@ -110,21 +150,47 @@ const PAGE_INTERCEPTOR_SCRIPT = `(() => {
   }
 })();`;
 
+/**
+ * One Chromium process per Google account. It hosts up to `tabsPerAccount` Gemini tabs
+ * (GeminiTab); each tab runs one turn at a time, so turns for the same account run in parallel
+ * across tabs. Extra tabs are opened on demand when every open tab is busy.
+ */
 export class BrowserEngine {
   constructor(config, logger = createLogger('browser-engine', config?.debug)) {
     this.config = config;
     this.log = logger;
     this.proc = null;
     this.browserCdp = null;
-    this.pageCdp = null;
     this.port = null;
     this.started = false;
     this.startingPromise = null;
-    this.queue = Promise.resolve();
-    this.activeTurn = null;
+    this.tabs = [];
+    this.openingTab = null;
+    this.maxTabs = clampTabsPerAccount(config?.tabsPerAccount ?? 1);
     this.closed = false;
     this.idleTimer = null;
     this.lastUsedAt = Date.now();
+  }
+
+  /** The turn controller of any tab that is generating (null when every tab is idle). */
+  get activeTurn() {
+    for (const tab of this.tabs) {
+      if (tab.activeTurn) return tab.activeTurn;
+    }
+    return null;
+  }
+
+  /** CDP session of the main tab (kept for callers/tests written for the single-tab engine). */
+  get pageCdp() {
+    return this.tabs[0]?.pageCdp || null;
+  }
+
+  get pendingTurns() {
+    return this.tabs.reduce((acc, tab) => acc + tab.pending, 0);
+  }
+
+  _liveTabs() {
+    return this.tabs.filter((tab) => !tab.closed && !tab.pageCdp?.closed);
   }
 
   _touchIdleTimer() {
@@ -136,7 +202,7 @@ export class BrowserEngine {
     const idleMs = Number(this.config?.browserIdleMs || 0);
     if (idleMs > 0 && !this.closed) {
       this.idleTimer = setTimeout(() => {
-        if (this.started && !this.activeTurn && !this.closed) {
+        if (this.started && !this.activeTurn && this.pendingTurns === 0 && !this.closed) {
           this.log.info(`Hibernating idle Chromium for account "${this.config?.accountId || 'default'}"...`);
           void this.hibernate();
         }
@@ -145,15 +211,10 @@ export class BrowserEngine {
     }
   }
 
-  enqueue(fn) {
-    const run = this.queue.then(fn, fn);
-    this.queue = run.catch(() => {});
-    return run;
-  }
-
   async ensureStarted() {
     if (this.closed) throw new Error('BrowserEngine has been closed');
-    if (this.started && this.pageCdp && !this.pageCdp.closed && this.proc?.exitCode === null) {
+    const main = this.tabs[0];
+    if (this.started && main && !main.closed && !main.pageCdp?.closed && this.proc?.exitCode === null) {
       return;
     }
     if (this.startingPromise) {
@@ -197,21 +258,24 @@ export class BrowserEngine {
       '--disable-backgrounding-occluded-windows',
       '--window-size=1280,900',
       ...linuxServerFlags(),
-      'https://gemini.google.com/app?hl=en',
+      // Start blank: the first Gemini load then happens once, after the XHR interceptor and
+      // binding are installed (a launch URL loaded Gemini twice and the first turn often stalled).
+      'about:blank',
     ];
 
     this.log.info(`Starting Chromium (${this.config.headless ? 'headless' : 'visible'})...`);
-    this.proc = spawn(chromeExe, args, {
+    const proc = spawn(chromeExe, args, {
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: this.config.headless,
     });
+    this.proc = proc;
 
-    this.proc.once('exit', (code, signal) => {
+    proc.once('exit', (code, signal) => {
       this.log.warn(`Chromium exited (code=${code}, signal=${signal})`);
+      if (this.proc !== proc) return;
       this.started = false;
-      if (this.activeTurn) {
-        this.activeTurn.reject(new Error(`Chromium exited unexpectedly during generation (code=${code})`));
-        this.activeTurn = null;
+      for (const tab of this.tabs) {
+        tab.failActive(new Error(`Chromium exited unexpectedly during generation (code=${code})`));
       }
     });
 
@@ -243,7 +307,169 @@ export class BrowserEngine {
       throw new Error('Failed to locate page target in Chromium DevTools.');
     }
 
-    this.pageCdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl, 10000);
+    await this._attachTab(pageTarget.webSocketDebuggerUrl, pageTarget.id);
+
+    // Refresh stored session cookies transparently on browser startup
+    try {
+      const session = await extractSessionFromCdp(this.browserCdp);
+      writeSecretJson(this.config.sessionFile, session);
+    } catch (err) {
+      this.log.warn('Session refresh during BrowserEngine start skipped:', err.message);
+    }
+
+    this.started = true;
+    this.log.info(`BrowserEngine connected and composer ready (up to ${this.maxTabs} tab(s)).`);
+  }
+
+  async _attachTab(wsUrl, targetId = null) {
+    const cdp = await CdpClient.connect(wsUrl, 10000);
+    const tab = new GeminiTab(this, cdp, targetId);
+    try {
+      await tab.setup();
+    } catch (err) {
+      cdp.close();
+      throw err;
+    }
+    this.tabs.push(tab);
+    return tab;
+  }
+
+  async _openExtraTab() {
+    const { targetId } = await this.browserCdp.send('Target.createTarget', { url: 'about:blank' });
+    const target = (await fetchJsonTargets(this.port)).find((t) => t.id === targetId);
+    if (!target?.webSocketDebuggerUrl) {
+      throw new Error('Chromium did not expose the new tab over DevTools.');
+    }
+    const tab = await this._attachTab(target.webSocketDebuggerUrl, targetId);
+    this.log.info(`Opened Gemini tab ${this._liveTabs().length}/${this.maxTabs} for parallel turns.`);
+    return tab;
+  }
+
+  /**
+   * Pick the tab for a new turn and reserve it synchronously (pending++), so simultaneous
+   * requests spread over tabs instead of all seeing the same idle one.
+   */
+  async _reserveTab() {
+    for (;;) {
+      const live = this._liveTabs().sort((a, b) => a.pending - b.pending);
+      const best = live[0] || null;
+      if (!best) throw new Error('No Gemini tab is available (Chromium is restarting).');
+      if (best.pending === 0 || live.length >= this.maxTabs) {
+        best.pending++;
+        return best;
+      }
+      if (!this.openingTab) {
+        this.openingTab = this._openExtraTab().finally(() => {
+          this.openingTab = null;
+        });
+      }
+      try {
+        await this.openingTab;
+      } catch (err) {
+        this.log.warn(`Could not open an extra Gemini tab (${err.message}); queueing on an existing tab.`);
+        best.pending++;
+        return best;
+      }
+    }
+  }
+
+  /** Close one broken tab; losing the main tab restarts the whole browser on the next request. */
+  async _discardTab(tab) {
+    if (!tab || tab.closed) return;
+    if (tab === this.tabs[0]) {
+      await this._teardown();
+      return;
+    }
+    this.tabs = this.tabs.filter((t) => t !== tab);
+    await tab.close();
+  }
+
+  async generateTurn(options = {}) {
+    if (options.signal?.aborted) {
+      throw new Error('Request aborted before starting generation');
+    }
+    await this.ensureStarted();
+    const tab = await this._reserveTab();
+    try {
+      return await tab.enqueue(() => tab.runTurn(options));
+    } finally {
+      tab.pending = Math.max(0, tab.pending - 1);
+      this._touchIdleTimer();
+    }
+  }
+
+  async fetchMediaBase64(urlStr) {
+    await this.ensureStarted();
+    const tab = this._liveTabs()[0];
+    if (!tab) throw new Error('No Gemini tab is available to download media.');
+    return tab.fetchMediaBase64(urlStr);
+  }
+
+  async hibernate() {
+    await this._teardown();
+  }
+
+  async _teardown() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    this.started = false;
+    const tabs = this.tabs;
+    this.tabs = [];
+    for (const tab of tabs) {
+      tab.closed = true;
+      tab.failActive(new Error('Chromium was shut down during generation'));
+      tab.pageCdp?.close();
+    }
+    if (this.browserCdp) {
+      try {
+        await this.browserCdp.send('Browser.close', {}, 2500);
+      } catch {}
+      this.browserCdp.close();
+      this.browserCdp = null;
+    }
+    if (this.proc && this.proc.exitCode === null) {
+      try {
+        this.proc.kill();
+      } catch {}
+    }
+    this.proc = null;
+  }
+
+  async close() {
+    this.closed = true;
+    await this._teardown();
+  }
+}
+
+/** One Gemini page (CDP target) driven through real UI events. Runs one turn at a time. */
+class GeminiTab {
+  constructor(engine, pageCdp, targetId = null) {
+    this.engine = engine;
+    this.pageCdp = pageCdp;
+    this.targetId = targetId;
+    this.activeTurn = null;
+    this.queue = Promise.resolve();
+    this.pending = 0;
+    this.closed = false;
+  }
+
+  get config() {
+    return this.engine.config;
+  }
+
+  get log() {
+    return this.engine.log;
+  }
+
+  enqueue(fn) {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  async setup() {
     await this.pageCdp.send('Page.enable');
     await this.pageCdp.send('Runtime.enable');
     await this.pageCdp.send('DOM.enable');
@@ -258,21 +484,30 @@ export class BrowserEngine {
         this.activeTurn.onBindingPayload(params.payload);
       }
     });
+    // A "Leave site?" (beforeunload) prompt would block Page.navigate while a reply is still streaming.
+    this.pageCdp.on('Page.javascriptDialogOpening', () => {
+      this.pageCdp?.send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
+    });
 
     // Reload clean /app?hl=en so the document interceptor is guaranteed active on all frames
-    await this.pageCdp.send('Page.navigate', { url: 'https://gemini.google.com/app?hl=en' });
-    await this._waitForComposerReady(25000);
+    await this._navigateFresh(APP_URL, 25000);
+  }
 
-    // Refresh stored session cookies transparently on browser startup
-    try {
-      const session = await extractSessionFromCdp(this.browserCdp);
-      writeSecretJson(this.config.sessionFile, session);
-    } catch (err) {
-      this.log.warn('Session refresh during BrowserEngine start skipped:', err.message);
+  failActive(err) {
+    if (this.activeTurn) {
+      const turn = this.activeTurn;
+      this.activeTurn = null;
+      turn.reject(err);
     }
+  }
 
-    this.started = true;
-    this.log.info('BrowserEngine connected and composer ready.');
+  async close() {
+    this.closed = true;
+    this.failActive(new Error('Gemini tab closed during generation'));
+    if (this.targetId && this.engine.browserCdp) {
+      await this.engine.browserCdp.send('Target.closeTarget', { targetId: this.targetId }, 3000).catch(() => {});
+    }
+    this.pageCdp?.close();
   }
 
   async _eval(expression, awaitPromise = true) {
@@ -339,6 +574,74 @@ export class BrowserEngine {
     throw new Error('Timed out waiting for Gemini composer input to become ready.');
   }
 
+  /**
+   * Navigate and wait for the NEW document's composer. Page.navigate resolves before the old
+   * document unloads, so a plain readiness poll can match the stale page and race the reload.
+   */
+  async _navigateFresh(url = APP_URL, timeoutMs = 20000) {
+    await this._eval('window.__gpStaleDoc = true', false).catch(() => {});
+    await this.pageCdp.send('Page.navigate', { url });
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const stale = await this._eval('Boolean(window.__gpStaleDoc)').catch(() => true);
+      if (!stale) break;
+      await sleep(150);
+    }
+    await this._waitForComposerReady(Math.max(5000, deadline - Date.now()));
+  }
+
+  /** Wait until no Stop button is shown (reply finished in the UI). Returns false on timeout. */
+  async _waitForIdleComposer(timeoutMs = 4000) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const generating = await this._eval(
+        `Boolean(document.querySelector('button[aria-label*="Stop" i], button[aria-label*="Parar" i]'))`,
+      ).catch(() => false);
+      if (!generating) return true;
+      if (Date.now() >= deadline) return false;
+      await sleep(200);
+    }
+  }
+
+  /** Stop any reply still streaming in the UI. Returns true when a Stop button was clicked. */
+  async _stopGeneration() {
+    return this._eval(`(() => {
+      const b = document.querySelector('button[aria-label*="Stop" i], button[aria-label*="Parar" i]');
+      if (!b) return false;
+      b.click();
+      return true;
+    })()`).catch(() => false);
+  }
+
+  /**
+   * After a failed, stalled or cancelled turn the Gemini tab can stay "generating" (Stop button
+   * visible, mode menu locked), which made the next request silently reuse the previous model.
+   * Stop the reply and reload a clean /app; if that fails, tear Chromium down so the next request
+   * starts a fresh browser.
+   */
+  async _recoverAfterFailure(reason = '') {
+    if (!this.pageCdp || this.pageCdp.closed) return;
+    try {
+      const stopped = await this._stopGeneration();
+      if (stopped) await sleep(400);
+      await this._navigateFresh(APP_URL, 20000);
+      this.log.info(`Gemini tab reset after failed turn${reason ? ` (${reason})` : ''}.`);
+    } catch (err) {
+      this.log.warn(`Gemini tab reset failed (${err.message}); discarding the tab.`);
+      await this.engine._discardTab(this).catch(() => {});
+    }
+  }
+
+  async _readModeButtonText() {
+    return String(
+      (await this._eval(
+        `document.querySelector('button[data-test-id="bard-mode-menu-button"]')?.innerText || ''`,
+      ).catch(() => '')) || '',
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   async _dismissOverlays() {
     await this._eval(`(() => {
       const promoBtn = [...document.querySelectorAll('button')].find((b) => {
@@ -356,26 +659,31 @@ export class BrowserEngine {
       const shortId = String(conversationId).replace(/^c_/, '');
       const currentHref = await this._eval('location.href');
       if (!String(currentHref || '').includes(shortId)) {
-        await this.pageCdp.send('Page.navigate', {
-          url: `https://gemini.google.com/app/${encodeURIComponent(shortId)}?hl=en`,
-        });
-        await this._waitForComposerReady(20000);
+        await this._navigateFresh(`https://gemini.google.com/app/${encodeURIComponent(shortId)}?hl=en`, 20000);
       }
       return;
+    }
+
+    // The Stop button lingers for a moment after a turn we already resolved; clicking it then
+    // cancels Gemini's own finalisation and delayed the next reply by ~70s. Only a reply that is
+    // still "generating" after a grace period is treated as stuck and stopped.
+    if (!(await this._waitForIdleComposer(4000)) && (await this._stopGeneration())) {
+      this.log.debug('Stopped a reply that was still streaming before starting a new chat');
+      await sleep(300);
     }
 
     const clickedNew = await this._realClickSelector(
       'gem-nav-list-item[data-test-id="new-chat-button"], a[href="/app"], button[aria-label*="New chat" i]',
     );
     if (!clickedNew) {
-      await this.pageCdp.send('Page.navigate', { url: 'https://gemini.google.com/app?hl=en' });
+      await this._navigateFresh(APP_URL, 15000);
+    } else {
+      await this._waitForComposerReady(15000);
     }
-    await this._waitForComposerReady(15000);
     const hasOldTurns = await this._eval(`Boolean(document.querySelector('model-response, user-query'))`);
     if (hasOldTurns) {
       this.log.debug('New chat button left prior turns in DOM; navigating directly to /app');
-      await this.pageCdp.send('Page.navigate', { url: 'https://gemini.google.com/app?hl=en' });
-      await this._waitForComposerReady(15000);
+      await this._navigateFresh(APP_URL, 15000);
     }
     await this._dismissOverlays();
 
@@ -395,7 +703,7 @@ export class BrowserEngine {
   }
 
   async _selectModelAndThinking(model) {
-    if (!model) return;
+    if (!model) return true;
     const isAuto = model.modelNumber === 6 || /auto/i.test(model.family || '');
     const thinkingLabel = model.thinkingLabel ? String(model.thinkingLabel).toLowerCase() : '';
 
@@ -424,7 +732,7 @@ export class BrowserEngine {
 
     if (!(await openMenu())) {
       this.log.warn(`Mode menu button not found; continuing with active UI model for ${model.id}`);
-      return;
+      return false;
     }
 
     const optionSel = `gem-menu-item[data-test-id="bard-mode-option-${model.modelId}"]`;
@@ -496,7 +804,13 @@ export class BrowserEngine {
       await new Promise((r) => setTimeout(r, 150));
     }
 
-    this.log.debug(`Model UI selection attempted: ${model.id} (modelPicked=${modelPicked})`);
+    const token = modeButtonToken(model);
+    const buttonText = await this._readModeButtonText();
+    const verified = !token || buttonText.toLowerCase().includes(token);
+    this.log.debug(
+      `Model UI selection: ${model.id}${thinkingLabel ? `[${thinkingLabel}]` : ''} -> button "${buttonText}" (picked=${modelPicked}, verified=${verified})`,
+    );
+    return verified;
   }
 
   async _selectMediaTool(tool, aspectRatio = '') {
@@ -721,8 +1035,7 @@ export class BrowserEngine {
   }
 
   async fetchMediaBase64(urlStr) {
-    return this.enqueue(async () => {
-      await this.ensureStarted();
+    {
       let cdpErr = null;
       try {
         await this.pageCdp.send('Network.enable').catch(() => {});
@@ -792,7 +1105,7 @@ export class BrowserEngine {
       }
 
       const session = readJsonSafe(this.config.sessionFile);
-      const liveCookiesRes = await this.browserCdp?.send('Storage.getCookies').catch(() => null);
+      const liveCookiesRes = await this.engine.browserCdp?.send('Storage.getCookies').catch(() => null);
       const liveCookies = Array.isArray(liveCookiesRes?.cookies) ? liveCookiesRes.cookies : [];
       const cookies = liveCookies.length > 0 ? [...liveCookies, ...(session?.cookies || [])] : session?.cookies || [];
       const attemptNodeDownload = async (family) => {
@@ -820,10 +1133,10 @@ export class BrowserEngine {
           throw v4Err;
         });
       }
-    });
+    }
   }
 
-  async generateTurn(options = {}) {
+  async runTurn(options = {}) {
     const {
       model = null,
       prompt = '',
@@ -833,24 +1146,48 @@ export class BrowserEngine {
       aspectRatio = '',
       conversationId = null,
       timeoutMs = this.config.requestTimeoutMs || 300000,
+      firstFrameTimeoutMs = this.config.firstFrameTimeoutMs ?? 90000,
       onDelta = null,
       signal = null,
     } = options;
 
-    if (signal?.aborted) {
-      throw new Error('Request aborted before starting generation');
+    if (this.closed || this.pageCdp?.closed) {
+      if (!options._rerouted) return this.engine.generateTurn({ ...options, _rerouted: true });
+      throw new Error('Gemini tab closed before the turn could start');
     }
 
-    return this.enqueue(async () => {
-      await this.ensureStarted();
-
-      await this._prepareConversation(conversationId, temporaryChat);
-      await this._selectModelAndThinking(model);
-      if (tool) {
-        await this._selectMediaTool(tool, aspectRatio);
+    {
+      if (signal?.aborted) {
+        throw new Error('Request aborted before starting generation');
       }
-      if (attachments.length > 0) {
-        await this._attachFiles(attachments);
+
+      try {
+        await this._prepareConversation(conversationId, temporaryChat);
+        let modelOk = await this._selectModelAndThinking(model);
+        if (!modelOk) {
+          this.log.warn(`Gemini UI did not switch to ${model?.id}; reloading the tab and retrying once.`);
+          await this._stopGeneration();
+          await this._navigateFresh(APP_URL, 20000);
+          await this._prepareConversation(conversationId, temporaryChat);
+          modelOk = await this._selectModelAndThinking(model);
+          if (!modelOk) {
+            const err = new Error(
+              `Could not switch Gemini Web to ${model?.name || model?.id} (mode button shows "${await this._readModeButtonText()}").`,
+            );
+            err.statusCode = 503;
+            err.errorCode = 'model_switch_failed';
+            throw err;
+          }
+        }
+        if (tool) {
+          await this._selectMediaTool(tool, aspectRatio);
+        }
+        if (attachments.length > 0) {
+          await this._attachFiles(attachments);
+        }
+      } catch (err) {
+        await this._recoverAfterFailure('setup failed');
+        throw err;
       }
 
       const parser = new WebChannelStreamParser();
@@ -864,14 +1201,20 @@ export class BrowserEngine {
       let servedModelNumber = null;
       let servedThinkingLevel = null;
       let seenTurnData = false;
+      let seenContent = false;
+      let firstFrameMs = null;
       const mediaUrls = new Set();
+      const sentAt = Date.now();
+      const firstFrameWindow = contentWatchdogWindow(firstFrameTimeoutMs, { tool, promptChars: String(prompt || '').length });
 
-      const result = await new Promise((resolve, reject) => {
+      const turnPromise = new Promise((resolve, reject) => {
         let settled = false;
         let finishGraceTimer = null;
+        let firstFrameTimer = null;
 
         const cleanup = () => {
           if (finishGraceTimer) clearTimeout(finishGraceTimer);
+          if (firstFrameTimer) clearTimeout(firstFrameTimer);
           clearTimeout(overallTimer);
           signal?.removeEventListener('abort', onAbort);
           if (this.activeTurn === turnController) {
@@ -902,6 +1245,7 @@ export class BrowserEngine {
             servedModelLabel,
             servedModelNumber,
             servedThinkingLevel,
+            firstFrameMs,
             mediaUrls: [...mediaUrls],
           });
         };
@@ -919,8 +1263,19 @@ export class BrowserEngine {
         signal?.addEventListener('abort', onAbort, { once: true });
 
         const overallTimer = setTimeout(() => {
-          fail(new Error(`Gemini generation timed out after ${timeoutMs}ms`));
+          const err = new Error(`Gemini generation timed out after ${timeoutMs}ms`);
+          err.statusCode = 504;
+          err.errorCode = 'gemini_timeout';
+          fail(err);
         }, timeoutMs);
+
+        if (firstFrameWindow > 0) {
+          // A stalled model still sends the conversation-id frame within ~1.5s and then goes silent,
+          // so the watchdog waits for real content (text, thoughts, media or a finish marker).
+          firstFrameTimer = setTimeout(() => {
+            if (!seenContent) fail(createNoResponseError(model, firstFrameWindow));
+          }, firstFrameWindow);
+        }
 
         const turnController = {
           reject: fail,
@@ -960,6 +1315,11 @@ export class BrowserEngine {
 
                 if (frame.cid || frame.text || frame.thoughts || frame.finished || frame.mediaUrls?.length) {
                   seenTurnData = true;
+                }
+                if (!seenContent && (frame.text || frame.thoughts || frame.finished || frame.mediaUrls?.length)) {
+                  seenContent = true;
+                  firstFrameMs = Date.now() - sentAt;
+                  this.log.debug(`First Gemini content after ${firstFrameMs}ms`);
                 }
 
                 if (frame.cid) latestCid = frame.cid;
@@ -1019,42 +1379,14 @@ export class BrowserEngine {
         this._insertPromptAndSend(prompt).catch(fail);
       });
 
-      this._touchIdleTimer();
+      let result;
+      try {
+        result = await turnPromise;
+      } catch (err) {
+        await this._recoverAfterFailure(err.code || err.errorCode || 'turn failed');
+        throw err;
+      }
       return result;
-    });
-  }
-
-  async hibernate() {
-    await this._teardown();
-  }
-
-  async _teardown() {
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
     }
-    this.started = false;
-    if (this.pageCdp) {
-      this.pageCdp.close();
-      this.pageCdp = null;
-    }
-    if (this.browserCdp) {
-      try {
-        await this.browserCdp.send('Browser.close', {}, 2500);
-      } catch {}
-      this.browserCdp.close();
-      this.browserCdp = null;
-    }
-    if (this.proc && this.proc.exitCode === null) {
-      try {
-        this.proc.kill();
-      } catch {}
-    }
-    this.proc = null;
-  }
-
-  async close() {
-    this.closed = true;
-    await this._teardown();
   }
 }
