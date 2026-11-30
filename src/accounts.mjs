@@ -4,6 +4,7 @@ loadEnvFiles();
 import { existsSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import { interactiveSignIn, refreshSessionFromProfile } from './lib/browser-signin.mjs';
+import { signInWithFreshProfile } from './lib/fresh-profile.mjs';
 import { writeSecretJson } from './lib/env.mjs';
 import { fetchAccountStatus, fetchGoogleAccountIdentity } from './lib/http.mjs';
 import {
@@ -144,7 +145,18 @@ async function runMenuSignIn(baseConfig) {
     }
 
     const cfg = loadConfig(process.env, { account: targetId });
-    const res = await interactiveSignIn(cfg, {});
+    let fresh = false;
+    if (existsSync(cfg.profileDir)) {
+      const ans = (
+        await rl.question(
+          ui.prompt('Start from a clean browser profile? (recommended when replies are slow or stall)', 'y/N'),
+        )
+      )
+        .trim()
+        .toLowerCase();
+      fresh = ans.startsWith('y');
+    }
+    const res = fresh ? await signInWithFreshProfile(cfg) : await interactiveSignIn(cfg, {});
     await joinPoolAfterSignIn(rl, targetId, baseConfig.configDir);
     changed = true;
     const signedEmail = res.session?.email || res.catalog?.email;
@@ -381,7 +393,18 @@ async function runInteractive(baseConfig) {
         const raw = (await rl.question(ui.prompt('Account ID (e.g. default, work, personal)', 'work'))).trim() || 'work';
         const id = sanitizeAccountId(raw);
         const cfg = loadConfig(process.env, { account: id });
-        const res = await interactiveSignIn(cfg, {});
+        let fresh = false;
+        if (existsSync(cfg.profileDir)) {
+          const ans = (
+            await rl.question(
+              ui.prompt('Start from a clean browser profile? (recommended when replies are slow or stall)', 'y/N'),
+            )
+          )
+            .trim()
+            .toLowerCase();
+          fresh = ans.startsWith('y');
+        }
+        const res = fresh ? await signInWithFreshProfile(cfg) : await interactiveSignIn(cfg, {});
         await joinPoolAfterSignIn(rl, id, baseConfig.configDir);
         changed = true;
         const signedEmail = res.session?.email || res.catalog?.email;

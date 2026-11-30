@@ -64,3 +64,8 @@ Google validates OS/network consistency for session cookies. Importing a Windows
 - By default (`GEMINI_WEB_LOG_LEVEL=standard`), logs record timestamps, model IDs, tool names, and byte/character counts **without** conversation text.
 - Use menu option `10) Logs` (or `node src/log-settings.mjs`) to view logs, switch levels (`standard` / `full` / `errors` / `off`), or delete `proxy.log`, `debug.log`, and `issue-report.md`.
 - Run `node src/doctor.mjs --report-only` (or answer **y** inside menu `9) Diagnose a problem`) to generate a privacy-scrubbed report safe to paste into GitHub issues.
+
+## Slow first replies (30-100s) or replies that never start
+
+Measured on 2026-11-30: the same Google account answered in ~3s in a normal Chrome while the proxy's Chromium took 40-110s or stalled. The proxy now cancels a turn that sends no content within `GEMINI_WEB_FIRST_FRAME_TIMEOUT_MS` (90s) and retries it once (on `GEMINI_WEB_STALL_FALLBACK` for Neon), but the lasting fix is a clean profile: an aged proxy profile was much slower than a fresh sign-in of the same account. Use menu `3) Sign in again` (or `4) Manage accounts` -> sign in) and answer **y** to "Start from a clean browser profile?". The old profile is kept until the new sign-in succeeds. Google may show a captcha; solve it in the sign-in window.
+
