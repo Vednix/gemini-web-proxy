@@ -169,6 +169,7 @@ async function runTurnWithImageFallback({
       turn.fallbackFrom = fallbackFrom;
       turn.accountId = activeSlot.accountId;
       turn.engine = activeSlot.engine;
+      turn.slot = activeSlot;
       return turn;
     } catch (err) {
       // A stalled turn (prompt accepted, no reply) is retried exactly once on a freshly reloaded
@@ -767,12 +768,23 @@ export function createProxyServer({
       if (method === 'POST' && (pathname === '/v1/chat/completions' || pathname === '/chat/completions')) {
         const startedAt = Date.now();
         const body = await readJsonBody(req);
-        const { slot, cleanModel, release } = await pool.acquireSlot({
+        const acquired = await pool.acquireSlot({
           requestedAccount: headerAccount || body.account || '',
           modelField: body.model || '',
         });
+        const { cleanModel, release } = acquired;
         res.once('close', () => release?.());
-        const catalog = await slot.getCatalog(true);
+        // `slot` / `catalog` follow the account that actually answered: a stalled turn may be
+        // retried on another pooled account, and logs, quota headers, usage and corrective
+        // retries must then use that account, not the one that stalled.
+        let slot = acquired.slot;
+        let catalog = await slot.getCatalog(true);
+        const adoptServingSlot = (turn) => {
+          if (turn?.slot && turn.slot !== slot) {
+            slot = turn.slot;
+            catalog = slot.catalogCache || catalog;
+          }
+        };
         const resolvedModel = resolveModelRequest(catalog, cleanModel, body);
         const modelLabel = resolvedModel?.id || cleanModel || 'gemini-4-hydrogen';
         const logLabel = resolvedModel?.thinkingKey ? `${modelLabel}[${resolvedModel.thinkingKey}]` : modelLabel;
@@ -859,6 +871,7 @@ export function createProxyServer({
                 },
               });
 
+              adoptServingSlot(turn1);
               let finalTurn = turn1;
               let finalText = turn1.text;
               let totalThoughts = turn1.thoughts || '';
@@ -999,6 +1012,7 @@ export function createProxyServer({
             logger,
             stagedState,
           });
+          adoptServingSlot(turn);
           let parsed = parseEmulatedResponse(turn.text, stagedState.activeTools, body.tool_choice);
 
           for (let attempt = 1; parsed.needsRetry && attempt <= MAX_REPLY_RETRIES && !abortController.signal.aborted; attempt++) {

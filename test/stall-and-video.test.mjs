@@ -40,7 +40,11 @@ test('a stalled chat turn is retried on another pooled account and reports that 
       activeTurn: null,
       async generateTurn() {
         calls.push('work');
-        return { text: 'ANSWER-FROM-WORK', thoughts: '', servedModelLabel: '4 Hydrogen', mediaUrls: [] };
+        // First reply is Gemini's error banner, which forces a corrective retry.
+        const text = calls.filter((c) => c === 'work').length === 1
+          ? 'Sorry, something went wrong. Please try your request again.'
+          : 'ANSWER-FROM-WORK';
+        return { text, thoughts: '', servedModelLabel: '4 Hydrogen', mediaUrls: [] };
       },
       async close() {},
     },
@@ -70,7 +74,11 @@ test('a stalled chat turn is retried on another pooled account and reports that 
       assert.equal(res.status, 200);
       assert.equal(json.choices[0].message.content, 'ANSWER-FROM-WORK');
       assert.equal(json.gemini_web.account_id, 'work');
-      assert.deepEqual(calls, ['default', 'work']);
+      assert.equal(res.headers.get('x-gemini-account'), 'work', 'header names the account that answered');
+      // The corrective retry stays on the account that answered, not the one that stalled.
+      assert.deepEqual(calls, ['default', 'work', 'work']);
+      assert.equal(pool.getSlot('work').usageTracker.state.totals.requests, 1, 'usage recorded on the answering account');
+      assert.equal(pool.getSlot('default').usageTracker.state.totals.requests || 0, 0);
       assert.equal(pool.getSlot('work').inflight || 0, 0, 'borrowed slot released');
     } finally {
       server.close();
