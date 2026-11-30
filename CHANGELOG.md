@@ -22,6 +22,9 @@
 - **Live smoke test fixed**: `test/smoke.mjs` capped requests at 90s, the same as the content watchdog, so a slow Neon turn hit the generic timeout instead of falling back to Hydrogen; it now uses the proxy default (300s). It also expects the 5 MCP tools (`generate_video` included) instead of 4.
 - **Menu header** on Windows shows the 5h quota for every pooled account, not only `default`.
 - README: warning that Google may restrict accounts used this way, and that recovery takes an appeal and a few days.
+- **Fix**: after a stalled turn was retried on another account, logs, `X-Gemini-Account`, usage and corrective retries still used the stalled account (a corrective retry could end in 503).
+- **Latency history**: chat log lines show where a turn spent its time (`[setup 1.2s, send 0.0s, gemini 5.1s]`); each account's `usage.json` keeps a `latencyLog` (up to 1000 turns and stalls), `/health` reports `latency` (median/p90 of the last 20), and `node scripts/latency-report.mjs` prints the history next to the profile's age.
+- **Linux installer**: `install.sh -y` with no terminal at all (cloud-init, CI, `ssh` without `-t`) no longer waits forever in the Google sign-in; it finishes and says how to sign in later. Diagnose hints point to menu option 3 instead of `node src/login.mjs`.
 
 - **Canonical Model IDs, `reasoning_effort`, & Enriched `/v1/models` Contract**:
   - Unified unlocked Gemini models to one canonical ID per family (`gemini-4-auto`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`) controlled via `reasoning_effort` (`low`/`medium`/`high`) and OpenCode `variants`, while keeping `-low`/`-medium`/`-high` ID suffixes as request aliases.
