@@ -6,6 +6,7 @@ import test from 'node:test';
 
 const shPath = fileURLToPath(new URL('../install.sh', import.meta.url));
 const ps1Path = fileURLToPath(new URL('../install.ps1', import.meta.url));
+const preflightPath = fileURLToPath(new URL('../src/preflight.mjs', import.meta.url));
 const sh = readFileSync(shPath, 'utf8');
 const ps1 = readFileSync(ps1Path, 'utf8');
 const code = ps1.replace(/<#[\s\S]*?#>/g, '').replace(/(^|\s)#.*$/gm, '$1');
@@ -59,4 +60,10 @@ test('both installers point to Vednix/gemini-web-proxy on port 3458 and omit cli
   assert.match(ps1, /3458/);
   assert.doesNotMatch(sh, /--connect\b/);
   assert.doesNotMatch(ps1, /-ConnectTo\b/);
+});
+
+test('preflight reachability uses httpsRequest (128 KB header limit), not undici fetch()', () => {
+  const preflight = readFileSync(preflightPath, 'utf8');
+  assert.match(preflight, /httpsRequest\(/);
+  assert.doesNotMatch(preflight, /\bfetch\s*\(\s*['"]https:\/\/gemini\.google\.com/);
 });

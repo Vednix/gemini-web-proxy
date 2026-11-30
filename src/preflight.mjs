@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import { findChromeExecutable } from './lib/browser-signin.mjs';
 import { loadConfig, parseCliOverrides, readJsonSafe } from './lib/config.mjs';
-import { fetchAccountStatus } from './lib/http.mjs';
+import { fetchAccountStatus, httpsRequest } from './lib/http.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
 import { parseAccountModels } from './lib/models.mjs';
 
@@ -19,11 +19,23 @@ async function main() {
     let status = 0;
     let error = null;
     try {
-      const res = await fetch('https://gemini.google.com/app', {
-        redirect: 'manual',
-        signal: AbortSignal.timeout(8000),
-      });
-      status = res.status;
+      let res;
+      try {
+        res = await httpsRequest('https://gemini.google.com/app', {
+          method: 'GET',
+          maxRedirects: 0,
+          timeoutMs: 8000,
+        });
+      } catch {
+        // Fallback to IPv4 for hosts with broken IPv6 routing.
+        res = await httpsRequest('https://gemini.google.com/app', {
+          method: 'GET',
+          maxRedirects: 0,
+          timeoutMs: 8000,
+          family: 4,
+        });
+      }
+      status = res.statusCode || 0;
       reachable = status > 0 && status < 500;
     } catch (err) {
       error = err.message;

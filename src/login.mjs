@@ -7,6 +7,7 @@ import {
 } from './lib/browser-signin.mjs';
 import { loadConfig, parseCliOverrides, readJsonSafe } from './lib/config.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
+import { createTui } from './lib/tui.mjs';
 
 loadEnvFiles();
 
@@ -108,6 +109,15 @@ Options:
       });
 
   const unlocked = result.catalog.models.filter((m) => m.unlocked !== false);
+  if (process.stdout.isTTY && !args.has('--json')) {
+    const ui = createTui();
+    const quota = result.catalog.quota?.fiveHour;
+    const quotaPart = quota ? `, 5h quota ${quota.remaining}/${quota.total}` : '';
+    console.log(
+      `  ${ui.green('[ok]')} Signed in (${result.catalog.tier}, ${unlocked.length} models unlocked${quotaPart})`,
+    );
+    return;
+  }
   console.log(
     JSON.stringify(
       {

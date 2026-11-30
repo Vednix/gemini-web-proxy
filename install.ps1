@@ -406,11 +406,7 @@ function Get-AccountSummary {
 
 function Invoke-SignIn {
   Say ''
-  Say 'Launching Chrome on https://gemini.google.com/app using an isolated profile.'
-  Write-Host '  1. Sign into your Google account.' -ForegroundColor Magenta
-  Write-Host '  2. Wait until the Gemini chat interface finishes loading.' -ForegroundColor Magenta
-  Write-Host '  3. Close the Chrome window to save cookies cleanly.' -ForegroundColor Magenta
-  Dim 'Your daily Chrome browser and passwords remain untouched.'
+  Dim 'Opening isolated Chrome window (your daily browser and passwords stay untouched)...'
   $loginScript = Join-Path $InstallDir 'src\login.mjs'
   $proc = Start-Process -FilePath $script:NodeExe -ArgumentList @("`"$loginScript`"") -NoNewWindow -Wait -PassThru
   return ($proc.ExitCode -eq 0)
@@ -513,6 +509,29 @@ function Install-Node {
   Ok "Node.js $major installed"
 }
 
+function Show-BrowserStatus {
+  $portableDir = Join-Path $ConfigDir 'browser'
+  if ((Test-Path $portableDir) -and (Get-ChildItem -Path $portableDir -Filter 'chrome.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+    Ok 'Browser (Portable Chrome)'
+    return
+  }
+  $pf = if ($env:ProgramFiles) { $env:ProgramFiles } else { 'C:\Program Files' }
+  $pf86 = if (${env:ProgramFiles(x86)}) { ${env:ProgramFiles(x86)} } else { 'C:\Program Files (x86)' }
+  $local = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { '' }
+  $checks = @(
+    @{ Name = 'Google Chrome'; Path = (Join-Path $pf 'Google\Chrome\Application\chrome.exe') },
+    @{ Name = 'Google Chrome'; Path = (Join-Path $pf86 'Google\Chrome\Application\chrome.exe') },
+    @{ Name = 'Google Chrome'; Path = $(if ($local) { Join-Path $local 'Google\Chrome\Application\chrome.exe' } else { '' }) },
+    @{ Name = 'Chromium'; Path = (Join-Path $pf 'Chromium\Application\chrome.exe') },
+    @{ Name = 'Microsoft Edge'; Path = (Join-Path $pf86 'Microsoft\Edge\Application\msedge.exe') },
+    @{ Name = 'Microsoft Edge'; Path = (Join-Path $pf 'Microsoft\Edge\Application\msedge.exe') }
+  )
+  foreach ($c in $checks) {
+    if ($c.Path -and (Test-Path $c.Path)) { Ok "Browser ($($c.Name))"; return }
+  }
+  Dim 'No Chrome/Edge detected yet - Portable Chrome will download automatically'
+}
+
 function Read-InstalledVersion {
   $versionFile = Join-Path $InstallDir '.version'
   if (-not (Test-Path $versionFile)) { return $null }
@@ -608,6 +627,7 @@ function Install-All([bool]$AskQuestions, [bool]$ForceLogin, [bool]$IsUpdate = $
   Banner
   Step '1/6' 'Node.js & Browser'
   Install-Node
+  Show-BrowserStatus
   Step '2/6' 'Download'
   $source = Get-Source $IsUpdate
   Step '3/6' 'Can this machine reach Google Gemini?'
