@@ -41,7 +41,7 @@ node scripts/check-system-prompt.mjs --runs 3
 | `GEMINI_WEB_ACCOUNTS` | _(unset = every signed-in account)_ | Comma-separated pool of accounts served on one port; unset pools all accounts with a saved session |
 | `GEMINI_WEB_TABS_PER_ACCOUNT` | `2` | Gemini tabs per account inside one Chromium (parallel turns per account, max `6`, ~0.3 GB RAM per extra tab) |
 | `GEMINI_WEB_ACCOUNT_STRATEGY` | `quota-aware` | Routing policy: `quota-aware`, `round-robin`, or `manual` |
-| `GEMINI_WEB_MAX_ACTIVE_BROWSERS` | `2` (or `1` on < 3.5 GB RAM) | Max concurrent warm Chromium instances across pool |
+| `GEMINI_WEB_MAX_ACTIVE_BROWSERS` | `2` | Max concurrent warm Chromium instances across pool (the menu recommends a value for your RAM) |
 | `GEMINI_WEB_BROWSER_IDLE_MS` | `600000` | Auto-hibernate idling browser after milliseconds (`0` disables) |
 | `GEMINI_WEB_LOG_LEVEL` | `standard` | `standard` (no message text), `full`, `errors`, or `off` |
 | `GEMINI_WEB_LOG_FILE` | _(unset)_ | Optional file path appended alongside stderr (`install.ps1` sets this automatically) |
@@ -64,6 +64,9 @@ node scripts/check-system-prompt.mjs --runs 3
 | `GEMINI_WEB_TEMP_CHAT` | `1` | Set `0` to keep chats in Gemini Web sidebar history |
 | `GEMINI_WEB_NO_SANDBOX` | `0` | Set `1` to force `--no-sandbox` on Linux |
 | `GEMINI_WEB_TIMEOUT_MS` | `300000` | Per-turn timeout in ms |
+| `GEMINI_WEB_VIDEO_WAIT_MS` | `600000` | How long to wait for an asynchronous Veo result after Gemini says "check back later" |
+| `GEMINI_WEB_VIDEO_CHAT_MODEL` | `gemini-4-hydrogen` | Chat model that drives the video tool |
+| `GEMINI_WEB_VIDEO_TEMP_CHAT` | `0` | `1` runs video turns in Temporary Chat (then delayed Veo results cannot be collected) |
 | `GEMINI_WEB_FIRST_FRAME_TIMEOUT_MS` | `90000` | Cancel a turn when Gemini sends no reply content in this window (`+1s` per 4k prompt chars, x2 for images, off for video; `0` disables) |
 | `GEMINI_WEB_STALL_FALLBACK` | `gemini-4-hydrogen` | Model retried once (same `reasoning_effort`) when the requested one stalls; `off` disables (a stalled model equal to it is retried as-is) |
 | `GEMINI_WEB_DEBUG` | `0` | Set `1` for debug logs and `debug.log` |

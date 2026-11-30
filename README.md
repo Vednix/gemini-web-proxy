@@ -26,7 +26,7 @@ Unlock whatever Gemini Web tier your signed-in Google account holds — includin
 - **Canonical Models & Reasoning Control (`docs/MODELS.md`)**: Exposes clean family IDs (`gemini-4-auto`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`) with `reasoning_effort` (`low`, `medium`, `high`), OpenCode `variants`, empirical safe context windows (`500k` for Gemini 4, `105k` live-verified for `3.5 Flash-Lite`), and `capabilities` / `architecture` metadata on `GET /v1/models`, while still accepting `-low`/`-medium`/`-high` suffixes as aliases.
 - **Agentic Tool-Calling Emulation (OpenCode & Codex)**: JSON envelope (`status`, `content`, `tool_calls`) normalizing nested, flattened, and Codex `custom` tools (`exec_command`, `apply_patch`), blocking Google Workspace extension collisions, re-serializing history, repairing lenient JSON, and validating schemas.
 - **Multimodal Vision & Document Uploads**: Stages OpenAI `image_url` (base64 PNG/JPEG/WebP) and `file` / `input_file` (PDFs/documents) cleanly into Gemini's composer uploader (and cleans `os.tmpdir()` in `finally`).
-- **Image & Video Generation + Media Refusal Handling (`docs/MEDIA.md`)**: OpenAI `/v1/images/generations`, `/v1/images/edits`, `/v1/images/models` (`generation` + `edit` controls & `nano-banana` aliases), `/v1/videos/generations`, and `/v1/videos/models` with **stateless in-memory responses** (`b64_json` or `data:` URLs — zero media files stored on the proxy server) and structured OpenAI error codes for policy refusals (`400 content_policy_violation`) and quota exhaustion (`429 usage_limit_exceeded`).
+- **Image & Video Generation + Media Refusal Handling (`docs/MEDIA.md`)**: OpenAI `/v1/images/generations`, `/v1/images/edits`, `/v1/images/models` (`generation` + `edit` controls & `nano-banana` aliases), `/v1/videos/generations`, and `/v1/videos/models` with **stateless in-memory responses** (`b64_json` or `data:` URLs — zero media files stored on the proxy server) and structured OpenAI error codes for policy refusals (`400 content_policy_violation`) quota exhaustion (`429 usage_limit_exceeded`), and retryable Gemini-side failures (`503 gemini_capacity` when Veo is at full capacity, `503 gemini_error` for transient Gemini error banners).
 - **Built-in Client MCP Media Server**: `gemini-web-mcp` exposes `list_image_models`, `list_media_capabilities`, `generate_image`, `edit_image`, and `generate_video` over `stdio` JSON-RPC 2.0, saving generated files locally on the client machine (`generated-images/` or `output_dir`/`output_path`; disable with `GEMINI_WEB_MCP_OUTPUT_DIR=none`) while the proxy remains stateless.
 - **Portable Chrome & Smart Linux Login (`X11` / `noVNC`)**: Downloads isolated Chrome for Testing (`gemini-web-browser --install`) and automatically picks direct desktop windows, MobaXterm / `ssh -X` X11 forwarding (`--x11`), or localhost-only `Xtigervnc` + browser `noVNC` (`--vnc`).
 - **One-Liner Installers & Gemini Control Menu**: Install globally via `install.ps1` / `install.sh` (optional background service + Linux `linger` + `--public` LAN/AI-router API key), then manage everything anytime via `gemini-web-proxy` or the Start Menu `"Gemini Web Proxy"`.
@@ -171,7 +171,7 @@ node src/proxy.mjs
 - `POST /v1/images/generations` — Generate images statelessly (`b64_json` default, or `data:` URL when `response_format: "url"`)
 - `POST /v1/images/edits` — Edit images statelessly (JSON base64 or `multipart/form-data`)
 - `GET /v1/videos/models` — Supported video capabilities & aspect ratios
-- `POST /v1/videos/generations` — Generate videos statelessly (`b64_json` or `data:` URL; zero files stored on proxy disk)
+- `POST /v1/videos/generations` — Generate Veo videos (`b64_json` or `data:` URL; zero files stored on proxy disk). Veo can be asynchronous: the proxy waits for the result in the saved Gemini conversation (up to `GEMINI_WEB_VIDEO_WAIT_MS`), so a request can take several minutes and the chat stays in the account history
 
 ---
 
@@ -204,7 +204,7 @@ Optional configuration can be stored in `<configDir>/env` (`%APPDATA%\gemini-web
 | `GEMINI_WEB_ACCOUNTS` | _(unset = every signed-in account)_ | Comma-separated pool of accounts served on one port (`default,work`) |
 | `GEMINI_WEB_TABS_PER_ACCOUNT` | `2` | Parallel Gemini tabs per account (one Chromium each) |
 | `GEMINI_WEB_ACCOUNT_STRATEGY` | `quota-aware` | Pool selection strategy (`quota-aware`, `round-robin`, `manual`) |
-| `GEMINI_WEB_MAX_ACTIVE_BROWSERS` | `1` | Max concurrent Chromium instances kept warm across pooled accounts |
+| `GEMINI_WEB_MAX_ACTIVE_BROWSERS` | `2` | Max concurrent Chromium instances kept warm across pooled accounts |
 | `GEMINI_WEB_IDLE_HIBERNATE_MS` | `0` | Optional milliseconds before idling Chromium closes automatically (`0` disables timer) |
 | `GEMINI_WEB_CONFIG_DIR` | OS default | Override base config, session, profile, and Portable Chrome directory |
 | `GEMINI_WEB_CHROME_PATH` | _(auto)_ | Explicit Chrome/Chromium/Edge binary path |
@@ -212,6 +212,9 @@ Optional configuration can be stored in `<configDir>/env` (`%APPDATA%\gemini-web
 | `GEMINI_WEB_TEMP_CHAT` | `1` | Set `0` to persist API turns in Gemini Web chat history |
 | `GEMINI_WEB_NO_SANDBOX` | `0` | Set `1` to add `--no-sandbox` on Linux (auto-enabled when running as root) |
 | `GEMINI_WEB_TIMEOUT_MS` | `300000` | Default per-turn generation timeout in milliseconds |
+| `GEMINI_WEB_VIDEO_WAIT_MS` | `600000` | How long to wait for an asynchronous Veo result after Gemini says "check back later" |
+| `GEMINI_WEB_VIDEO_CHAT_MODEL` | `gemini-4-hydrogen` | Chat model that drives the video tool |
+| `GEMINI_WEB_VIDEO_TEMP_CHAT` | `0` | `1` runs video turns in Temporary Chat (then delayed Veo results cannot be collected) |
 | `GEMINI_WEB_FIRST_FRAME_TIMEOUT_MS` | `90000` | Cancel + retry a turn that receives no reply content in this window |
 | `GEMINI_WEB_STALL_FALLBACK` | `gemini-4-hydrogen` | Model used once when the requested one stalls (`off` disables) |
 | `GEMINI_WEB_DEBUG` | `0` | Set `1` for verbose redacted stderr logging |
