@@ -12,7 +12,7 @@ import {
   listImageModels,
   parseMultipartFormData,
 } from './imagegen.mjs';
-import { describePool } from './account-pool.mjs';
+import { describePool, slotLoad } from './account-pool.mjs';
 import { createLogger, excerpt } from './log.mjs';
 import { filterModels, resolveVisibleModels } from './model-filter.mjs';
 import { normalizeCatalogModels, resolveModelRequest, toOpenAIModelObject } from './models.mjs';
@@ -132,6 +132,7 @@ async function runTurnWithImageFallback({
   customSystemPrompt,
   systemPromptMode,
   slot,
+  pool = null,
   abortController,
   logger,
   stagedState,
@@ -141,6 +142,7 @@ async function runTurnWithImageFallback({
   let currentModel = resolvedModel;
   let fallbackFrom = null;
   let stallRetried = false;
+  let activeSlot = slot;
   for (;;) {
     let answered = false;
     const wrappedDelta = onDelta
@@ -152,8 +154,10 @@ async function runTurnWithImageFallback({
         }
       : null;
 
+    const borrowedSlot = activeSlot !== slot ? activeSlot : null;
+    if (borrowedSlot) borrowedSlot.inflight = (Number(borrowedSlot.inflight) || 0) + 1;
     try {
-      const turn = await slot.engine.generateTurn({
+      const turn = await activeSlot.engine.generateTurn({
         model: currentModel,
         prompt: stagedState.prompt,
         attachments: stagedState.staged.attachments,
@@ -163,26 +167,29 @@ async function runTurnWithImageFallback({
       });
       turn.effectiveModel = currentModel;
       turn.fallbackFrom = fallbackFrom;
+      turn.accountId = activeSlot.accountId;
+      turn.engine = activeSlot.engine;
       return turn;
     } catch (err) {
       // A stalled turn (prompt accepted, no reply) is retried exactly once on a freshly reloaded
-      // tab: on the configured fallback model when the stalled one differs from it (Neon -> Hydrogen),
-      // otherwise on the same model, since Hydrogen stalls observed so far were transient.
+      // tab: preferably on another pooled account (a degraded profile tends to stall repeatedly),
+      // and on the configured fallback model when the stalled one differs from it (Neon -> Hydrogen).
       const stalled =
         err?.code === 'gemini_no_response' && !answered && !stallRetried && !abortController.signal.aborted;
       if (stalled) {
         stallRetried = true;
-        const fallback = resolveStallFallback(config, slot, currentModel);
+        const stalledOn = activeSlot.accountId;
+        activeSlot = pickStallAlternate(pool, activeSlot) || activeSlot;
+        const fallback = resolveStallFallback(config, activeSlot, currentModel);
+        const where = activeSlot.accountId === stalledOn ? 'the same account' : `account "${activeSlot.accountId}"`;
         if (fallback) {
           logger.warn(
-            `~ ${currentModel.id} never started answering on account "${slot.accountId}"; retrying once on ${fallback.id}[${fallback.thinkingKey || '-'}] (GEMINI_WEB_STALL_FALLBACK=${config.stallFallback}).`,
+            `~ ${currentModel.id} never started answering on account "${stalledOn}"; retrying once on ${fallback.id}[${fallback.thinkingKey || '-'}] via ${where} (GEMINI_WEB_STALL_FALLBACK=${config.stallFallback}).`,
           );
           fallbackFrom = currentModel;
           currentModel = fallback;
         } else {
-          logger.warn(
-            `~ ${currentModel.id} never started answering on account "${slot.accountId}"; retrying once on the same model.`,
-          );
+          logger.warn(`~ ${currentModel.id} never started answering on account "${stalledOn}"; retrying once via ${where}.`);
         }
         continue;
       }
@@ -212,8 +219,25 @@ async function runTurnWithImageFallback({
       logger.warn(
         `~ Gemini rejected attached image (${excerpt(err.message, 80, config.logContent)}); resending without newest image (${omitted.size} omitted, ${stagedState.staged.imageCount - omitted.size} remaining)`,
       );
+    } finally {
+      if (borrowedSlot) borrowedSlot.inflight = Math.max(0, (Number(borrowedSlot.inflight) || 1) - 1);
     }
   }
+}
+
+/** Another signed-in pooled account with spare capacity and 5h quota, for retrying a stalled turn. */
+function pickStallAlternate(pool, current) {
+  const slots = typeof pool?.getAllSlots === 'function' ? pool.getAllSlots() : [];
+  const candidates = slots.filter(
+    (s) =>
+      s !== current &&
+      s.engine &&
+      readJsonSafe(s.config?.sessionFile)?.cookies?.length > 0 &&
+      (s.catalogCache?.quota?.fiveHour?.remaining ?? 1) > 0 &&
+      slotLoad(s) < 1,
+  );
+  candidates.sort((a, b) => slotLoad(a) - slotLoad(b));
+  return candidates[0] || null;
 }
 
 function logChatSummary(logger, config, modelLabel, accountId, parsed) {
@@ -799,6 +823,7 @@ export function createProxyServer({
             try {
               const turn1 = await runTurnWithImageFallback({
                 body,
+                pool,
                 config,
                 resolvedModel,
                 customSystemPrompt,
@@ -920,7 +945,7 @@ export function createProxyServer({
                   model: modelLabel,
                   choices: [{ index: 0, delta: {}, finish_reason: parsed.finishReason }],
                   // Headers are already sent when streaming, so the served model travels in the last chunk.
-                  gemini_web: { account_id: slot.accountId, ...servedInfo(finalTurn, resolvedModel) },
+                  gemini_web: { account_id: finalTurn.accountId || slot.accountId, ...servedInfo(finalTurn, resolvedModel) },
                 });
 
                 if (body.stream_options?.include_usage) {
@@ -960,6 +985,7 @@ export function createProxyServer({
           // Non-streaming completion
           let turn = await runTurnWithImageFallback({
             body,
+            pool,
             config,
             resolvedModel,
             customSystemPrompt,
@@ -1037,7 +1063,7 @@ export function createProxyServer({
                 total_tokens: promptTokens + completionTokens,
               },
               gemini_web: {
-                account_id: slot.accountId,
+                account_id: turn.accountId || slot.accountId,
                 ...servedInfo(turn, resolvedModel),
               },
             },
