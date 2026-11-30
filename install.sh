@@ -36,7 +36,7 @@ Who can reach the proxy
   --host ADDR        listen address: 127.0.0.1 (default, this computer only)
                      or 0.0.0.0 (LAN devices, AI routers, VPS)
   --public           same as --host 0.0.0.0 (creates a gw-... API key automatically)
-  --port N           port (default 3458)
+  --port N           port (default 4458)
   --api-key auto     create a gw-... key, or keep the current one (default when not 127.0.0.1)
   --api-key none     no key (anyone who reaches the port uses your Gemini account)
   --api-key KEY      use this custom API key
@@ -235,8 +235,12 @@ settle_settings() {
   CUR_HOST=$(env_get GEMINI_WEB_HOST)
   CUR_PORT=$(env_get GEMINI_WEB_PORT)
   CUR_KEY=$(env_get GEMINI_WEB_API_KEY)
+  if [ "$CUR_PORT" = "3458" ] && [ -z "$OPT_PORT" ]; then
+    CUR_PORT=4458
+    note "migrated default port 3458 -> 4458 to avoid conflict with venice-web-proxy"
+  fi
   HOST=${OPT_HOST:-${CUR_HOST:-127.0.0.1}}
-  PORT=${OPT_PORT:-${CUR_PORT:-${GEMINI_WEB_PORT:-3458}}}
+  PORT=${OPT_PORT:-${CUR_PORT:-${GEMINI_WEB_PORT:-4458}}}
 
   if [ "$1" = ask ] && [ "$TTY" = 1 ] && [ -z "$OPT_HOST" ]; then
     default=1
@@ -452,7 +456,7 @@ wait_for_proxy() {
   case "$HOST" in 0.0.0.0|::|'[::]') probe=127.0.0.1 ;; *:*) probe="[$HOST]" ;; *) probe=$HOST ;; esac
   i=0
   while [ "$i" -lt 12 ]; do
-    node -e "fetch('http://$probe:$PORT/health',{signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" 2>/dev/null && return 0
+    node -e "fetch('http://$probe:$PORT/health',{signal:AbortSignal.timeout(2000)}).then(r=>r.ok?r.json():null).then(j=>process.exit(j&&j.service==='gemini-web-proxy'?0:1),()=>process.exit(1))" 2>/dev/null && return 0
     i=$((i + 1))
     sleep 1
   done
@@ -461,7 +465,7 @@ wait_for_proxy() {
 
 wait_once() {
   case "$HOST" in 0.0.0.0|::|'[::]') probe=127.0.0.1 ;; *:*) probe="[$HOST]" ;; *) probe=$HOST ;; esac
-  node -e "fetch('http://$probe:$1/health',{signal:AbortSignal.timeout(1500)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" 2>/dev/null
+  node -e "fetch('http://$probe:$1/health',{signal:AbortSignal.timeout(1500)}).then(r=>r.ok?r.json():null).then(j=>process.exit(j&&j.service==='gemini-web-proxy'?0:1),()=>process.exit(1))" 2>/dev/null
 }
 
 # ------------------------------------------------------------------- busy port
@@ -568,24 +572,27 @@ account_summary_text() {
     const read = (p) => { try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch { return null; } };
     const items = [];
     const s0 = read(defSess), c0 = read(defCache);
-    if (s0 && Array.isArray(s0.cookies) && s0.cookies.length) items.push({ id: "default", tier: c0?.tier || "signed in", q: c0?.quota?.fiveHour });
+    if (s0 && Array.isArray(s0.cookies) && s0.cookies.length) items.push({ id: "default", em: s0.email || c0?.email || "", tier: c0?.tier || "signed in", q: c0?.quota?.fiveHour });
     const acctsDir = path.join(cfgDir, "accounts");
     if (fs.existsSync(acctsDir)) {
       for (const e of fs.readdirSync(acctsDir, { withFileTypes: true })) {
         if (!e.isDirectory()) continue;
         const s = read(path.join(acctsDir, e.name, "session.json"));
         const c = read(path.join(acctsDir, e.name, "models-cache.json"));
-        if (s && Array.isArray(s.cookies) && s.cookies.length) items.push({ id: e.name, tier: c?.tier || "signed in", q: c?.quota?.fiveHour });
+        if (s && Array.isArray(s.cookies) && s.cookies.length) items.push({ id: e.name, em: s.email || c?.email || "", tier: c?.tier || "signed in", q: c?.quota?.fiveHour });
       }
     }
     if (!items.length) process.exit(1);
-    const out = items.map((x) => x.id + " (" + x.tier + (x.q ? ", 5h " + x.q.remaining + "/" + x.q.total : "") + ")").join(", ");
+    const out = items.map((x) => x.id + " (" + (x.em ? x.em + ", " : "") + x.tier + (x.q ? ", 5h " + x.q.remaining + "/" + x.q.total : "") + ")").join(", ");
     process.stdout.write(out);
   ' "$CONFIG_DIR" "$SESSION_FILE" "$CACHE_FILE" 2>/dev/null
 }
 
 sign_in() {
-  if [ "$1" = missing ] && account_summary_text >/dev/null; then return 0; fi
+  if [ "$1" = missing ] && account_summary_text >/dev/null; then
+    if "$NODE_BIN" "$INSTALL_DIR/src/login.mjs" --verify >/dev/null 2>&1; then return 0; fi
+    warn "saved session expired; signing in again..."
+  fi
   extra=""
   [ "$FORCE_VNC" = 1 ] && extra="$extra --vnc"
   [ "$FORCE_X11" = 1 ] && extra="$extra --x11"
@@ -609,7 +616,7 @@ local_addresses() {
 
 show_details() {
   HOST=$(env_get GEMINI_WEB_HOST); HOST=${HOST:-127.0.0.1}
-  PORT=$(env_get GEMINI_WEB_PORT); PORT=${PORT:-3458}
+  PORT=$(env_get GEMINI_WEB_PORT); PORT=${PORT:-4458}
   KEY=$(env_get GEMINI_WEB_API_KEY)
   section "Connect your apps & AI routers (Open WebUI, OpenCode, Jan, Codex...)" "$C_GREEN"
   if is_loopback "$HOST"; then
@@ -786,7 +793,7 @@ NODE_BIN=$(command -v node)
 restart_checked() {
   service_installed || { restart_service; return 0; }
   HOST=$(env_get GEMINI_WEB_HOST); HOST=${HOST:-127.0.0.1}
-  PORT=$(env_get GEMINI_WEB_PORT); PORT=${PORT:-3458}
+  PORT=$(env_get GEMINI_WEB_PORT); PORT=${PORT:-4458}
   KEY=$(env_get GEMINI_WEB_API_KEY)
   if service_running; then note "stopping proxy..."; was=restarted; else was=started; fi
   pause_service >/dev/null 2>&1 || true
@@ -803,7 +810,7 @@ back_to_menu() {
 
 menu_status() {
   account=$(account_summary_text || true)
-  port=$(env_get GEMINI_WEB_PORT); port=${port:-3458}
+  port=$(env_get GEMINI_WEB_PORT); port=${port:-4458}
   address=$(env_get GEMINI_WEB_HOST); address=${address:-127.0.0.1}
   row "Accounts" "${account:-${C_YELLOW}not signed in${C_OFF}}"
   row "Address" "$address:$port"

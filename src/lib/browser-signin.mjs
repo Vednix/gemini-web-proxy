@@ -227,6 +227,13 @@ export async function refreshSessionFromProfile(config, options = {}) {
 
     const account = await fetchAccountStatus(session, 'en');
     const catalog = parseAccountModels(account.otAQ7b, account.jSf9Qc);
+    if (account.email) {
+      session.email = account.email;
+      if (account.accountName) session.accountName = account.accountName;
+      writeSecretJson(config.sessionFile, session);
+    }
+    if (session.email) catalog.email = session.email;
+    if (session.accountName) catalog.accountName = session.accountName;
     writeSecretJson(config.modelsCacheFile, catalog);
 
     return {
@@ -434,6 +441,13 @@ export async function importSessionBundle(config, inPath, options = {}) {
 
   const account = await fetchAccountStatus(session, 'en');
   const catalog = parseAccountModels(account.otAQ7b, account.jSf9Qc);
+  if (account.email) {
+    session.email = account.email;
+    if (account.accountName) session.accountName = account.accountName;
+    writeSecretJson(config.sessionFile, session);
+  }
+  if (session.email) catalog.email = session.email;
+  if (session.accountName) catalog.accountName = session.accountName;
   writeSecretJson(config.modelsCacheFile, catalog);
   return { session, catalog, cookieCount: session.cookies.length };
 }

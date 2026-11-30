@@ -82,7 +82,7 @@ function resolveProxyUrl(baseUrl, host, port, reqPath) {
 export function proxyJsonRequest({
   baseUrl = '',
   host = '127.0.0.1',
-  port = 3458,
+  port = 4458,
   apiKey = '',
   method = 'GET',
   reqPath = '/health',
@@ -173,7 +173,7 @@ export function createMcpDispatcher({ callProxy = proxyJsonRequest, config = {} 
     callProxy({
       baseUrl,
       host: config.host || '127.0.0.1',
-      port: config.port || 3458,
+      port: config.port || 4458,
       apiKey,
       method,
       reqPath,

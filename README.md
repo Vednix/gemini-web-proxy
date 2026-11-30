@@ -21,7 +21,7 @@ Unlock whatever Gemini Web tier your signed-in Google account holds — includin
 - **Zero Runtime Dependencies**: Pure Node.js (`>= 22.0.0`, ESM `.mjs`), no ChromeDriver, Selenium, Playwright, Puppeteer, or external npm packages.
 - **Dynamic Account & Tier Discovery**: Queries `otAQ7b` and `jSf9Qc` over `node:https` (`maxHeaderSize: 131072`) to detect unlocked models, thinking levels, media tools, and live 5-hour / 7-day rolling quotas (`GET /v1/quota`).
 - **Usage & Quota Telemetry**: Persists per-account request/token/media/refusal/compute-unit ledgers (`GET /v1/usage`) and emits standard `x-ratelimit-limit`, `x-ratelimit-remaining`, `x-ratelimit-reset`, and `x-gemini-account` response headers.
-- **Multi-User / Multi-Account Pool**: Run isolated accounts either on separate ports (`--account work --port 3459`) or behind one endpoint (`--accounts personal,work`) with `quota-aware` / `round-robin` / `manual` routing (`x-gemini-account` header or `GET /v1/accounts`) and LRU browser hibernation to bound RAM.
+- **Multi-User / Multi-Account Pool**: Run isolated accounts either on separate ports (`--account work --port 4459`) or behind one endpoint (`--accounts personal,work`) with `quota-aware` / `round-robin` / `manual` routing (`x-gemini-account` header or `GET /v1/accounts`) and LRU browser hibernation to bound RAM.
 - **Real Gemini 4 Execution (`processSession`)**: Uses a persistent headless Chromium instance over Node's native WebSocket CDP to preserve WAA/BotGuard session integrity and stream binary WebChannel Protobuf frames in real time — avoiding the legacy `StreamGenerate` silent downgrade to `3.5 Flash-Lite`.
 - **Reasoning / Thinking Control**: Exposes explicit `-low`, `-medium`, and `-high` model slugs plus OpenAI `reasoning_effort`, streaming `delta.reasoning_content` live over SSE.
 - **OpenCode Tool-Calling Emulation**: JSON envelope (`status`, `content`, `tool_calls`) with Code-Mode wrapper filtering, history re-serialization, final-turn reminders, lenient JSON repair, JSON Schema validation, and automatic single-turn retry.
@@ -122,8 +122,8 @@ Run them in either mode:
 
 - **Option A — Dedicated Port per Account (Total Process Isolation)**:
   ```bash
-  node src/proxy.mjs --account personal --port 3458
-  node src/proxy.mjs --account work --port 3459
+  node src/proxy.mjs --account personal --port 4458
+  node src/proxy.mjs --account work --port 4459
   ```
 - **Option B — Single-Port Shared Pool with LRU Hibernation (RAM-Friendly)**:
   ```bash
@@ -182,7 +182,7 @@ Optional configuration can be stored in `<configDir>/env` (`%APPDATA%\gemini-web
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `GEMINI_WEB_HOST` | `127.0.0.1` | Bind host for HTTP proxy |
-| `GEMINI_WEB_PORT` | `3458` | Bind port for HTTP proxy |
+| `GEMINI_WEB_PORT` | `4458` | Bind port for HTTP proxy |
 | `GEMINI_WEB_API_KEY` | _(unset)_ | Optional Bearer / `x-api-key` secret verified in constant time |
 | `GEMINI_WEB_ACCOUNT` | `default` | Active account profile ID (stores data in `accounts/<id>/` when not `default`) |
 | `GEMINI_WEB_ACCOUNTS` | _(unset)_ | Comma-separated pool of accounts served on one port (`default,work`) |

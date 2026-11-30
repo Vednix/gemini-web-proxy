@@ -52,7 +52,7 @@ Complex prompts, large PDFs, extended `Neon High` thinking, image generation, an
 Query your exact remaining units, percentage left, and next reset timestamp at any time:
 
 ```bash
-curl http://127.0.0.1:3458/v1/quota
+curl http://127.0.0.1:4458/v1/quota
 ```
 
 Example response from a verified Google AI Pro account:
@@ -97,7 +97,7 @@ You can also view this inside `node src/doctor.mjs`, `node src/accounts.mjs --li
 Every completed chat, tool-call, image, video, and refusal turn updates an account-scoped persistent ledger (`usage.json`):
 
 ```bash
-curl http://127.0.0.1:3458/v1/usage
+curl http://127.0.0.1:4458/v1/usage
 ```
 
 Tracked counters per account and per model include:

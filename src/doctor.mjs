@@ -137,6 +137,7 @@ async function main() {
             liveError,
           },
           account: {
+            email: session?.email || activeCatalog?.email || null,
             tier: liveTier,
             quota: activeCatalog?.quota || null,
             unlockedModels: (activeCatalog?.models || []).filter((m) => m.unlocked !== false).map((m) => m.id),
@@ -188,8 +189,9 @@ async function main() {
 
   if (!args.has('--offline') && hasCookies) {
     const five = activeCatalog?.quota?.fiveHour;
+    const emailPrefix = session?.email || activeCatalog?.email ? `${session?.email || activeCatalog?.email} | ` : '';
     const quotaDetail = five ? `${liveTier} | 5h quota ${five.remaining}/${five.total} (${five.remainingPercent}%)` : liveTier || '';
-    check(liveStatus === 'verified-live', 'Google Gemini Web session is live', liveStatus === 'verified-live' ? quotaDetail : liveError, 'Run `node src/login.mjs`');
+    check(liveStatus === 'verified-live', 'Google Gemini Web session is live', liveStatus === 'verified-live' ? `${emailPrefix}${quotaDetail}` : liveError, 'Run `node src/login.mjs`');
   }
 
   check(

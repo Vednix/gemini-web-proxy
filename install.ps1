@@ -10,7 +10,7 @@
   Options:
     -Public          Allow other devices / AI routers (0.0.0.0 + gw-... API key + Firewall)
     -ListenHost H    Explicit bind address (default 127.0.0.1)
-    -Port N          TCP port (default 3458)
+    -Port N          TCP port (default 4458)
     -ApiKey V        auto | none | <custom-key>
     -Login           Force interactive Chrome sign-in even if already signed in
     -PortableChrome  Download isolated Portable Chrome for Testing
@@ -210,8 +210,12 @@ function Set-Settings([bool]$AskQuestions, [switch]$CanGoBack) {
   $currentHost = Get-Setting 'GEMINI_WEB_HOST'
   $currentPort = Get-Setting 'GEMINI_WEB_PORT'
   $currentKey = Get-Setting 'GEMINI_WEB_API_KEY'
+  if ($currentPort -eq '3458' -and $Port -le 0) {
+    $currentPort = '4458'
+    Dim 'Migrated default port 3458 -> 4458 to avoid conflict with venice-web-proxy'
+  }
   $script:HostValue = if ($ListenHost) { $ListenHost } elseif ($Public) { '0.0.0.0' } elseif ($currentHost) { $currentHost } else { '127.0.0.1' }
-  $script:PortValue = if ($Port -gt 0) { "$Port" } elseif ($currentPort) { $currentPort } else { '3458' }
+  $script:PortValue = if ($Port -gt 0) { "$Port" } elseif ($currentPort) { $currentPort } else { '4458' }
 
   if ($AskQuestions -and $Interactive -and -not $ListenHost -and -not $Public) {
     $default = if (Test-Loopback $script:HostValue) { '1' } else { '2' }
@@ -247,6 +251,23 @@ function Set-Settings([bool]$AskQuestions, [switch]$CanGoBack) {
   Write-Settings $script:HostValue $script:PortValue $script:KeyValue
   if (Test-Loopback $script:HostValue) { Ok "this computer only: 127.0.0.1:$($script:PortValue)" }
   else { Ok "network-accessible: $($script:HostValue):$($script:PortValue) (API key protected)" }
+}
+
+function Resolve-PortConflict {
+  while (Test-PortOpen '127.0.0.1' ([int]$script:PortValue)) {
+    Warn "TCP port $($script:PortValue) is already in use by another process (for example venice-web-proxy)"
+    $next = ([int]$script:PortValue) + 1
+    while (($next -lt 65535) -and (Test-PortOpen '127.0.0.1' $next)) { $next++ }
+    if ($Interactive) {
+      $chosen = Ask 'Choose another free TCP port' "$next"
+      $pNum = 0
+      if (-not [int]::TryParse($chosen, [ref]$pNum) -or $pNum -lt 1 -or $pNum -gt 65535) { Fail "not a port: $chosen" }
+      $script:PortValue = "$pNum"
+    } else {
+      $script:PortValue = "$next"
+    }
+    Write-Settings $script:HostValue $script:PortValue $script:KeyValue
+  }
 }
 
 # ------------------------------------------------------------------ proxy process, autostart & firewall
@@ -311,13 +332,13 @@ function Start-Proxy {
 }
 
 function Wait-Proxy {
-  $portValue = Get-Setting 'GEMINI_WEB_PORT'; if (-not $portValue) { $portValue = '3458' }
+  $portValue = Get-Setting 'GEMINI_WEB_PORT'; if (-not $portValue) { $portValue = '4458' }
   $hostValue = Get-Setting 'GEMINI_WEB_HOST'
   $address = if (-not $hostValue -or $hostValue -eq '0.0.0.0' -or $hostValue -eq '::') { '127.0.0.1' } else { $hostValue }
   for ($i = 0; $i -lt 15; $i++) {
     try {
-      $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 -Uri "http://${address}:${portValue}/health"
-      if ($response.StatusCode -eq 200) { return $true }
+      $response = Invoke-RestMethod -UseBasicParsing -TimeoutSec 2 -Uri "http://${address}:${portValue}/health"
+      if ($response.ok -and $response.service -eq 'gemini-web-proxy') { return $true }
     } catch {}
     Start-Sleep -Seconds 1
   }
@@ -378,9 +399,10 @@ function Get-AccountSummary {
       $s = Get-Content -Raw $SessionFile | ConvertFrom-Json
       if ($s.cookies -and $s.cookies.Count -gt 0) {
         $c = if (Test-Path $ModelsCacheFile) { Get-Content -Raw $ModelsCacheFile | ConvertFrom-Json } else { $null }
+        $em = if ($s.email) { "$($s.email), " } elseif ($c -and $c.email) { "$($c.email), " } else { '' }
         $t = if ($c -and $c.tier) { $c.tier } else { 'signed in' }
         $q = if ($c -and $c.quota -and $c.quota.fiveHour) { ", 5h $($c.quota.fiveHour.remaining)/$($c.quota.fiveHour.total)" } else { '' }
-        $items += "default (${t}${q})"
+        $items += "default (${em}${t}${q})"
       }
     } catch {}
   }
@@ -394,8 +416,9 @@ function Get-AccountSummary {
           if ($s.cookies -and $s.cookies.Count -gt 0) {
             $cf = Join-Path $dir.FullName 'models-cache.json'
             $c = if (Test-Path $cf) { Get-Content -Raw $cf | ConvertFrom-Json } else { $null }
+            $em = if ($s.email) { "$($s.email), " } elseif ($c -and $c.email) { "$($c.email), " } else { '' }
             $t = if ($c -and $c.tier) { $c.tier } else { 'signed in' }
-            $items += "$($dir.Name) ($t)"
+            $items += "$($dir.Name) (${em}${t})"
           }
         } catch {}
       }
@@ -414,7 +437,7 @@ function Invoke-SignIn {
 
 function Show-Details {
   $hostValue = Get-Setting 'GEMINI_WEB_HOST'; if (-not $hostValue) { $hostValue = '127.0.0.1' }
-  $portValue = Get-Setting 'GEMINI_WEB_PORT'; if (-not $portValue) { $portValue = '3458' }
+  $portValue = Get-Setting 'GEMINI_WEB_PORT'; if (-not $portValue) { $portValue = '4458' }
   $keyValue = Get-Setting 'GEMINI_WEB_API_KEY'
   $summary = Get-AccountSummary
   Section 'Connect your apps & AI routers (Open WebUI, OpenCode, Jan, Codex...)' 'Green'
@@ -642,11 +665,23 @@ function Install-All([bool]$AskQuestions, [bool]$ForceLogin, [bool]$IsUpdate = $
   New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
   Step '4/6' 'Who will use the proxy?'
   Set-Settings $AskQuestions
+  Resolve-PortConflict
   Step '5/6' 'Sign in to Google Gemini Web'
   $summary = Get-AccountSummary
-  if ($ForceLogin -or -not $summary) {
+  $verified = $false
+  if (-not $ForceLogin -and $summary) {
+    $vCode = Invoke-Node -Quiet -Arguments @((Join-Path $InstallDir 'src\login.mjs'), '--verify')
+    if ($vCode -eq 0) {
+      $summary = Get-AccountSummary
+      $verified = $true
+      Ok "signed in: $summary"
+    } else {
+      Warn 'saved session expired or could not verify - opening Chrome to sign in'
+    }
+  }
+  if ($ForceLogin -or -not $verified) {
     if ($Interactive) { Invoke-SignIn | Out-Null } else { Warn 'not signed in yet: run without -Yes to sign in' }
-  } else { Ok "signed in: $summary" }
+  }
   Step '6/6' 'Start'
   Invoke-Sync
   Write-Launcher
@@ -681,9 +716,12 @@ function Test-PortOpen([string]$Address, [int]$PortNumber) {
 }
 
 function Wait-ProxyOnce {
-  $portValue = Get-Setting 'GEMINI_WEB_PORT'; if (-not $portValue) { $portValue = '3458' }
+  $portValue = Get-Setting 'GEMINI_WEB_PORT'; if (-not $portValue) { $portValue = '4458' }
   if (-not (Test-PortOpen '127.0.0.1' ([int]$portValue))) { return $false }
-  try { return ((Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 -Uri "http://127.0.0.1:${portValue}/health").StatusCode -eq 200) } catch { return $false }
+  try {
+    $r = Invoke-RestMethod -UseBasicParsing -TimeoutSec 2 -Uri "http://127.0.0.1:${portValue}/health"
+    return ($r.ok -eq $true -and $r.service -eq 'gemini-web-proxy')
+  } catch { return $false }
 }
 
 function Control-Proxy([bool]$Running) {
@@ -714,7 +752,7 @@ function Show-Menu {
   Write-Host ''
   if ($summary) { Row 'Accounts' $summary } else { Row 'Accounts' 'not signed in' 'Yellow' }
   $menuHost = Get-Setting 'GEMINI_WEB_HOST'; if (-not $menuHost) { $menuHost = '127.0.0.1' }
-  $menuPort = Get-Setting 'GEMINI_WEB_PORT'; if (-not $menuPort) { $menuPort = '3458' }
+  $menuPort = Get-Setting 'GEMINI_WEB_PORT'; if (-not $menuPort) { $menuPort = '4458' }
   Row 'Address' "${menuHost}:${menuPort}"
   $running = Wait-ProxyOnce
   if ($running) { Row 'Running' 'yes' 'Green' } else { Row 'Running' 'no' 'Yellow' }
@@ -767,6 +805,8 @@ function Show-Menu {
       Set-Settings $true -CanGoBack
       if ($script:WentBack) { $script:SkipPause = $true }
       else {
+        Stop-Proxy
+        Resolve-PortConflict
         if (-not (Test-Loopback $script:HostValue)) { Add-FirewallRule }
         Invoke-Sync; Restart-Proxy; Show-Details
       }

@@ -6,7 +6,10 @@ import {
   refreshSessionFromProfile,
 } from './lib/browser-signin.mjs';
 import { loadConfig, parseCliOverrides, readJsonSafe } from './lib/config.mjs';
+import { writeSecretJson } from './lib/env.mjs';
+import { fetchAccountStatus } from './lib/http.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
+import { parseAccountModels } from './lib/models.mjs';
 import { createTui } from './lib/tui.mjs';
 
 loadEnvFiles();
@@ -22,7 +25,7 @@ async function main() {
   const config = loadConfig(process.env, parseCliOverrides(argv));
 
   if (args.has('--help') || args.has('-h')) {
-    console.log(`Usage: gemini-web-login [--refresh | --status | --vnc [--vnc-port 5999] | --x11 | --export <file> | --import <file>]
+    console.log(`Usage: gemini-web-login [--refresh | --verify | --status | --vnc [--vnc-port 5999] | --x11 | --export <file> | --import <file>]
 
 Options:
   (default)        Launch isolated Chrome for interactive sign-in (auto-detects desktop / SSH X11 / headless VNC)
@@ -30,9 +33,41 @@ Options:
   --x11            Force SSH X11 forwarded window (MobaXterm / ssh -X)
   --vnc-port N     Localhost VNC port (default: 5999)
   --refresh        Refresh session cookies, model catalog, and quotas from saved browser profile
-  --status         Print sanitized session, quota, and unlocked model status
+  --verify         Check live session validity against Gemini Web, update email/quota cache, or exit non-zero
+  --status         Print sanitized session, email, quota, and unlocked model status
   --export <file>  Export portable session bundle (0600) — Note: cross-OS cookies may be revoked by Google
   --import <file>  Import session bundle, validate live account status, and populate models cache`);
+    return;
+  }
+
+  if (args.has('--verify')) {
+    const session = readJsonSafe(config.sessionFile);
+    if (!session?.cookies?.length) {
+      process.exitCode = 2;
+      return;
+    }
+    const account = await fetchAccountStatus(session, 'en', 12000);
+    const catalog = parseAccountModels(account.otAQ7b, account.jSf9Qc);
+    if (account.email && (session.email !== account.email || (account.accountName && session.accountName !== account.accountName))) {
+      session.email = account.email;
+      if (account.accountName) session.accountName = account.accountName;
+      writeSecretJson(config.sessionFile, session);
+    }
+    if (session.email) catalog.email = session.email;
+    if (session.accountName) catalog.accountName = session.accountName;
+    writeSecretJson(config.modelsCacheFile, catalog);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          email: session.email || null,
+          tier: catalog.tier,
+          quota: catalog.quota || null,
+        },
+        null,
+        2,
+      ),
+    );
     return;
   }
 
@@ -44,6 +79,7 @@ Options:
       JSON.stringify(
         {
           authenticated: Boolean(session?.cookies?.length),
+          email: session?.email || catalog?.email || null,
           sessionUpdatedAt: session?.updatedAt || null,
           cookieCount: session?.cookies?.length || 0,
           tier: catalog?.tier || null,
@@ -109,12 +145,13 @@ Options:
       });
 
   const unlocked = result.catalog.models.filter((m) => m.unlocked !== false);
+  const email = result.session?.email || result.catalog?.email || null;
   if (process.stdout.isTTY && !args.has('--json')) {
     const ui = createTui();
     const quota = result.catalog.quota?.fiveHour;
     const quotaPart = quota ? `, 5h quota ${quota.remaining}/${quota.total}` : '';
     console.log(
-      `  ${ui.green('[ok]')} Signed in (${result.catalog.tier}, ${unlocked.length} models unlocked${quotaPart})`,
+      `  ${ui.green('[ok]')} Signed in${email ? ` as ${email}` : ''} (${result.catalog.tier}, ${unlocked.length} models unlocked${quotaPart})`,
     );
     return;
   }
@@ -122,6 +159,7 @@ Options:
     JSON.stringify(
       {
         ok: true,
+        email,
         tier: result.catalog.tier,
         cookieCount: result.cookieCount,
         unlockedModelCount: unlocked.length,

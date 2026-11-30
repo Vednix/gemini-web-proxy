@@ -3,7 +3,7 @@
  * Tests whether every exposed model obeys a custom system prompt against a running
  * gemini-web-proxy instance. Not part of `npm test`.
  *
- *   node scripts/check-system-prompt.mjs [--base-url http://127.0.0.1:3458/v1]
+ *   node scripts/check-system-prompt.mjs [--base-url http://127.0.0.1:4458/v1]
  *                                        [--api-key KEY] [--only id1,id2] [--runs 3]
  */
 import '../src/lib/load-env.mjs';
@@ -14,7 +14,7 @@ const option = (name, fallback) => {
   return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : fallback;
 };
 
-const base = option('base-url', `http://127.0.0.1:${process.env.GEMINI_WEB_PORT ?? 3458}/v1`).replace(/\/+$/, '');
+const base = option('base-url', `http://127.0.0.1:${process.env.GEMINI_WEB_PORT ?? 4458}/v1`).replace(/\/+$/, '');
 const key = option('api-key', process.env.GEMINI_WEB_API_KEY ?? '');
 const only = option('only')?.split(',').map((s) => s.trim()).filter(Boolean) || null;
 const runs = Number(option('runs', '3')) || 3;

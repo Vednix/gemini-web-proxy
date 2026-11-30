@@ -75,12 +75,12 @@ test('buildOpenCodeConfigPatch preserves unrelated providers and configures gemi
     const customApply = applyOpenCodeSync({
       config,
       catalog,
-      baseUrl: 'http://192.0.2.99:3458/v1',
+      baseUrl: 'http://192.0.2.99:4458/v1',
       apiKey: 'gw-testkey',
       setDefault: true,
     });
     assert.match(customApply.nextConfig.model, /^gemini-web\//);
-    assert.equal(customApply.nextConfig.mcp['gemini-web-media'].environment.GEMINI_WEB_MCP_BASE_URL, 'http://192.0.2.99:3458/v1');
+    assert.equal(customApply.nextConfig.mcp['gemini-web-media'].environment.GEMINI_WEB_MCP_BASE_URL, 'http://192.0.2.99:4458/v1');
     assert.equal(customApply.nextConfig.mcp['gemini-web-media'].environment.GEMINI_WEB_MCP_API_KEY, 'gw-testkey');
 
     removeOpenCodeSync(config);

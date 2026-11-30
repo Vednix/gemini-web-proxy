@@ -5,6 +5,7 @@ import {
   buildCookieHeader,
   extractWizTokens,
   parseBatchExecuteResponse,
+  parseGoogleListAccounts,
 } from '../src/lib/http.mjs';
 
 test('buildCookieHeader scopes domain and host-only cookies properly', () => {
@@ -42,4 +43,24 @@ test('extractWizTokens and parseBatchExecuteResponse decode Google framing', () 
   const batchBody = `)]}'\n\n42\n[["wrb.fr","otAQ7b","[1,2,3]",null,null,null,"generic"]]\n`;
   const parsed = parseBatchExecuteResponse(batchBody);
   assert.deepEqual(parsed.results.otAQ7b, [1, 2, 3]);
+});
+
+test('extractWizTokens oPEP7c and parseGoogleListAccounts extract Google account email cleanly', () => {
+  const tokens = extractWizTokens(
+    `<script>window.WIZ_global_data = {"SNlM0e":"x","cfb2h":"b","oPEP7c":"alice\\u0040example.com"};</script>`,
+  );
+  assert.equal(tokens.email, 'alice@example.com');
+
+  const listBody = JSON.stringify([
+    'gaia.l.a.r',
+    [
+      ['gaia.l.a', 0, 'Secondary', 'secondary@example.org', '', 0, null, null, null, 0],
+      ['gaia.l.a', 1, 'Alice User', 'alice@example.com', 'https://example.com/p.jpg', 0, null, null, null, 1],
+    ],
+  ]);
+  assert.deepEqual(parseGoogleListAccounts(listBody), {
+    email: 'alice@example.com',
+    name: 'Alice User',
+  });
+  assert.deepEqual(parseGoogleListAccounts('not json'), { email: null, name: null });
 });

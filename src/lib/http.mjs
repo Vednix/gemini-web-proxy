@@ -177,8 +177,53 @@ export function extractWizTokens(html) {
   const pushId = pick('qKIAYe');
   const apiKey = pick('d2zJAe');
   const serverToken = pick('PI9WOb');
+  const rawEmail = pick('oPEP7c').replace(/\\u0040/gi, '@');
+  const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : '';
 
-  return { at, bl, sid, hl, pushId, apiKey, serverToken };
+  return { at, bl, sid, hl, pushId, apiKey, serverToken, email };
+}
+
+export function parseGoogleListAccounts(bodyText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(bodyText || ''));
+  } catch {
+    return { email: null, name: null };
+  }
+  const rows = Array.isArray(parsed?.[1]) ? parsed[1] : [];
+  const valid = rows.filter(
+    (entry) => Array.isArray(entry) && typeof entry[3] === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(entry[3]),
+  );
+  if (valid.length === 0) return { email: null, name: null };
+  const active = valid.find((entry) => entry[9] === 1 || entry[1] === 1) || valid[0];
+  return {
+    email: active[3],
+    name: typeof active[2] === 'string' && active[2] ? active[2] : null,
+  };
+}
+
+export async function fetchGoogleAccountIdentity(session, timeoutMs = 8000) {
+  if (!session?.cookies?.length) return { email: null, name: null };
+  try {
+    const res = await httpsRequest(
+      'https://accounts.google.com/ListAccounts?gpsia=1&source=ogb&mo=1&origin=https://gemini.google.com',
+      {
+        method: 'POST',
+        cookies: session.cookies,
+        timeoutMs,
+        headers: {
+          'User-Agent': session?.userAgent || DEFAULT_USER_AGENT,
+          Origin: 'https://gemini.google.com',
+          Referer: 'https://gemini.google.com/',
+        },
+        body: ' ',
+      },
+    );
+    if (res.statusCode >= 400) return { email: null, name: null };
+    return parseGoogleListAccounts(res.body);
+  } catch {
+    return { email: null, name: null };
+  }
 }
 
 export async function fetchInitTokens(session, hl = 'en', timeoutMs = 30000) {
@@ -293,18 +338,25 @@ export async function batchExecute(session, tokens, calls, hl = 'en', timeoutMs 
 
 export async function fetchAccountStatus(session, hl = 'en', timeoutMs = 30000) {
   const tokens = await fetchInitTokens(session, hl, timeoutMs);
-  const { results, errors } = await batchExecute(
-    session,
-    tokens,
-    [
-      { rpcId: 'otAQ7b', payload: '[]' },
-      { rpcId: 'jSf9Qc', payload: '[]' },
-    ],
-    hl,
-    timeoutMs,
-  );
+  const [{ results, errors }, identity] = await Promise.all([
+    batchExecute(
+      session,
+      tokens,
+      [
+        { rpcId: 'otAQ7b', payload: '[]' },
+        { rpcId: 'jSf9Qc', payload: '[]' },
+      ],
+      hl,
+      timeoutMs,
+    ),
+    tokens.email
+      ? Promise.resolve({ email: tokens.email, name: null })
+      : fetchGoogleAccountIdentity(session, Math.min(timeoutMs, 8000)),
+  ]);
   return {
     tokens,
+    email: identity.email || tokens.email || session?.email || null,
+    accountName: identity.name || session?.accountName || null,
     otAQ7b: results.otAQ7b ?? null,
     jSf9Qc: results.jSf9Qc ?? null,
     errors,

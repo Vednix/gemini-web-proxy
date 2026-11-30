@@ -38,6 +38,7 @@ function summarizeAccounts(configDir) {
     const tracker = new UsageTracker(paths.usageFile, accountId);
     return {
       accountId,
+      email: session?.email || catalog?.email || null,
       authenticated: Boolean(session?.cookies?.length),
       sessionUpdatedAt: session?.updatedAt || null,
       tier: catalog?.tier || tracker.state.tier || null,
@@ -86,8 +87,9 @@ async function runInteractive(baseConfig) {
         const five = a.quota?.fiveHour;
         const quotaStr = five ? `${five.remaining}/${five.total} (${five.remainingPercent}%)` : 'quota unknown';
         const reqs = a.usageTotals?.requests || 0;
+        const emailPart = a.email ? `  ${a.email}` : '';
         console.log(
-          `   ${ui.violet('*')} ${a.accountId.padEnd(14)} ${auth}  ${ui.dim(`tier=${a.tier || '?'}  5h=${quotaStr}  requests=${reqs}`)}`,
+          `   ${ui.violet('*')} ${a.accountId.padEnd(14)}${emailPart}  ${auth}  ${ui.dim(`tier=${a.tier || '?'}  5h=${quotaStr}  requests=${reqs}`)}`,
         );
       }
       console.log('');
@@ -131,7 +133,10 @@ async function runInteractive(baseConfig) {
           }
         }
         changed = true;
-        console.log(`  ${ui.green('[ok]')} Signed in "${id}" (${res.catalog.tier}, ${res.cookieCount} cookies)`);
+        const signedEmail = res.session?.email || res.catalog?.email;
+        console.log(
+          `  ${ui.green('[ok]')} Signed in "${id}"${signedEmail ? ` as ${signedEmail}` : ''} (${res.catalog.tier}, ${res.cookieCount} cookies)`,
+        );
       } else if (choice === '2') {
         const accts = (await rl.question(ui.prompt('Pooled accounts (comma-separated, blank=single account)', currentPool))).trim();
         ui.option(1, 'quota-aware', '(keeps using highest-quota account cleanly; best when max-active-browsers=1)');
@@ -166,7 +171,8 @@ async function runInteractive(baseConfig) {
           try {
             const cfg = loadConfig(process.env, { account: a.accountId });
             const r = await refreshSessionFromProfile(cfg);
-            console.log(`  ${ui.green('[ok]')} ${a.accountId}: ${r.catalog.tier}`);
+            const em = r.session?.email || r.catalog?.email;
+            console.log(`  ${ui.green('[ok]')} ${a.accountId}${em ? ` (${em})` : ''}: ${r.catalog.tier}`);
           } catch (err) {
             console.log(`  ${ui.yellow('[!]')}  ${a.accountId}: ${err.message}`);
           }

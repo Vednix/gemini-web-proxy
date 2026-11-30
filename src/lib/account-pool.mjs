@@ -58,6 +58,14 @@ export class AccountPool {
             }
             const status = await fetchAccountStatus(session, 'en');
             const parsed = parseAccountModels(status.otAQ7b, status.jSf9Qc);
+            const email = status.email || session.email || null;
+            if (status.email && (session.email !== status.email || (status.accountName && session.accountName !== status.accountName))) {
+              session.email = status.email;
+              if (status.accountName) session.accountName = status.accountName;
+              writeSecretJson(acctConfig.sessionFile, session);
+            }
+            if (email) parsed.email = email;
+            if (status.accountName || session.accountName) parsed.accountName = status.accountName || session.accountName;
             writeSecretJson(acctConfig.modelsCacheFile, parsed);
             slot.catalogCache = parsed;
             slot.lastQuotaSyncAt = Date.now();
@@ -195,6 +203,7 @@ export class AccountPool {
       const usage = slot.usageTracker.getSummary();
       out.push({
         accountId: slot.accountId,
+        email: session?.email || cat?.email || null,
         authenticated: Boolean(session?.cookies?.length),
         sessionUpdatedAt: session?.updatedAt || null,
         tier: cat?.tier || usage.tier || null,

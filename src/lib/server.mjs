@@ -298,6 +298,7 @@ function buildFallbackPool({ config, engine, getCatalog, refreshCatalog }) {
       return [
         {
           accountId,
+          email: session?.email || cat?.email || null,
           authenticated: Boolean(session?.cookies?.length),
           sessionUpdatedAt: session?.updatedAt || null,
           tier: cat?.tier || usage.tier || null,
@@ -367,6 +368,7 @@ export function createProxyServer({
         const allSlots = pool.getAllSlots();
         sendJson(res, 200, {
           ok: true,
+          service: 'gemini-web-proxy',
           accountId: slot.accountId,
           accountsCount: allSlots.length,
           activeBrowsers: allSlots.filter((s) => s.engine?.started).length,
@@ -421,8 +423,10 @@ export function createProxyServer({
           return;
         }
         const catalog = force ? await target.refreshCatalog() : await target.getCatalog(true);
+        const session = target.config?.sessionFile ? readJsonSafe(target.config.sessionFile) : null;
         sendJson(res, 200, {
           accountId: target.accountId,
+          email: session?.email || catalog?.email || null,
           tier: catalog?.tier || 'unknown',
           updatedAt: catalog?.updatedAt || new Date().toISOString(),
           quota: catalog?.quota || target.usageTracker?.state?.latestQuota || null,

@@ -43,9 +43,9 @@ test('parseEnvFile strips quotes and comments safely', () => {
   assert.equal(parsed.GEMINI_WEB_API_KEY, 'secret-val');
 });
 
-test('loadConfig uses port 3458 and gemini-web defaults', () => {
+test('loadConfig uses port 4458 and gemini-web defaults', () => {
   const cfg = loadConfig({ GEMINI_WEB_CONFIG_DIR: '/tmp/gwp-test' });
-  assert.equal(cfg.port, 3458);
+  assert.equal(cfg.port, 4458);
   assert.equal(cfg.host, '127.0.0.1');
   assert.equal(cfg.providerID, 'gemini-web');
   assert.equal(cfg.temporaryChat, true);

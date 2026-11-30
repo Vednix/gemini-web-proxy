@@ -33,7 +33,7 @@ node scripts/check-system-prompt.mjs --runs 3
 | Variable | Default | Description |
 | --- | --- | --- |
 | `GEMINI_WEB_HOST` | `127.0.0.1` | Bind address (`127.0.0.1` local, `0.0.0.0` LAN / AI routers) |
-| `GEMINI_WEB_PORT` | `3458` | TCP listen port |
+| `GEMINI_WEB_PORT` | `4458` | TCP listen port |
 | `GEMINI_WEB_API_KEY` | _(unset)_ | Bearer / `x-api-key` secret (auto `gw-...` with `--public`) |
 | `GEMINI_WEB_API_KEY_FILE` | _(unset)_ | Alternative path to read API key from first line |
 | `GEMINI_WEB_ACCOUNT` | `default` | Single active account profile ID |

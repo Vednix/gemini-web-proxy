@@ -53,11 +53,11 @@ test('install.ps1 is ASCII-only, PowerShell 5.1 safe, and parses cleanly', () =>
   }
 });
 
-test('both installers point to Vednix/gemini-web-proxy on port 3458 and omit client --connect', () => {
+test('both installers point to Vednix/gemini-web-proxy on port 4458 and omit client --connect', () => {
   assert.match(sh, /github\.com\/Vednix\/gemini-web-proxy/);
   assert.match(ps1, /\$RepoSlug = 'Vednix\/gemini-web-proxy'/);
-  assert.match(sh, /3458/);
-  assert.match(ps1, /3458/);
+  assert.match(sh, /4458/);
+  assert.match(ps1, /4458/);
   assert.doesNotMatch(sh, /--connect\b/);
   assert.doesNotMatch(ps1, /-ConnectTo\b/);
 });

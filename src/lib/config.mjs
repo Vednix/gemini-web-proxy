@@ -113,7 +113,7 @@ export function loadConfig(env = process.env, overrides = {}) {
   );
   const scoped = resolveAccountPaths(configDir, accountId);
 
-  const portRaw = overrides.port ?? env.GEMINI_WEB_PORT ?? fileConfig.port ?? 3458;
+  const portRaw = overrides.port ?? env.GEMINI_WEB_PORT ?? fileConfig.port ?? 4458;
   const port = Number(portRaw);
   const timeoutRaw = env.GEMINI_WEB_TIMEOUT_MS ?? fileConfig.requestTimeoutMs ?? 300000;
   const maxBrowsersRaw =
@@ -140,7 +140,7 @@ export function loadConfig(env = process.env, overrides = {}) {
     accountDir: scoped.accountDir,
     accountsList,
     host: String(overrides.host ?? env.GEMINI_WEB_HOST ?? fileConfig.host ?? '127.0.0.1'),
-    port: Number.isFinite(port) && port > 0 ? port : 3458,
+    port: Number.isFinite(port) && port > 0 ? port : 4458,
     providerID: String(overrides.providerID ?? env.GEMINI_WEB_PROVIDER_ID ?? fileConfig.providerID ?? 'gemini-web'),
     providerName: String(env.GEMINI_WEB_PROVIDER_NAME ?? fileConfig.providerName ?? 'Gemini Web'),
     apiKey: readConfiguredApiKey(env, fileConfig),

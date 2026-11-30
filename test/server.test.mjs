@@ -33,6 +33,7 @@ test('createProxyServer serves /health, /v1/models, chat SSE with reasoning_cont
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'gwp-srv-'));
   const config = loadConfig({ GEMINI_WEB_CONFIG_DIR: tmpDir, GEMINI_WEB_API_KEY: 'test-key-123' });
   const catalog = makeCatalog();
+  catalog.email = 'alice@example.com';
 
   let calls = 0;
   const fakeEngine = {
@@ -99,10 +100,22 @@ test('createProxyServer serves /health, /v1/models, chat SSE with reasoning_cont
     // 1. Health check (no auth required) & auth guard on /v1/models
     const health = await (await fetch(`${baseUrl}/health`)).json();
     assert.equal(health.ok, true);
+    assert.equal(health.service, 'gemini-web-proxy');
+    assert.equal(health.email, undefined);
     assert.equal(health.modelsCount, 7);
 
     const unauth = await fetch(`${baseUrl}/v1/models`);
     assert.equal(unauth.status, 401);
+
+    const accountsRes = await (await fetch(`${baseUrl}/v1/accounts`, {
+      headers: { Authorization: 'Bearer test-key-123' },
+    })).json();
+    assert.equal(accountsRes.data[0].email, 'alice@example.com');
+
+    const quotaRes = await (await fetch(`${baseUrl}/v1/quota`, {
+      headers: { Authorization: 'Bearer test-key-123' },
+    })).json();
+    assert.equal(quotaRes.email, 'alice@example.com');
 
     const models = await (await fetch(`${baseUrl}/v1/models`, {
       headers: { Authorization: 'Bearer test-key-123' },
@@ -190,7 +203,7 @@ test('writeEnvValues, resolveSystemPrompt, and report redaction preserve setting
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'gwp-env-'));
   try {
     const envPath = path.join(tmpDir, 'env');
-    writeEnvValues({ GEMINI_WEB_HOST: '0.0.0.0', GEMINI_WEB_PORT: '3458', GEMINI_WEB_SYSTEM_PROMPT: 'Line1\\nLine2' }, envPath);
+    writeEnvValues({ GEMINI_WEB_HOST: '0.0.0.0', GEMINI_WEB_PORT: '4458', GEMINI_WEB_SYSTEM_PROMPT: 'Line1\\nLine2' }, envPath);
     writeEnvValues({ GEMINI_WEB_HOST: '127.0.0.1', GEMINI_WEB_PORT: null }, envPath);
     const raw = readFileSync(envPath, 'utf8');
     assert.match(raw, /GEMINI_WEB_HOST=127\.0\.0\.1/);
@@ -214,7 +227,7 @@ test('writeEnvValues, resolveSystemPrompt, and report redaction preserve setting
       os: 'Linux',
       node: '22.0.0',
       host: '0.0.0.0',
-      env: { GEMINI_WEB_PORT: '3458', GEMINI_WEB_API_KEY: 'gw-abcdef1234567890' },
+      env: { GEMINI_WEB_PORT: '4458', GEMINI_WEB_API_KEY: 'gw-abcdef1234567890' },
       checks: [{ ok: true, label: 'node', detail: '22' }],
       notes: [],
       log: ['ok'],
