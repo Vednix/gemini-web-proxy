@@ -130,6 +130,7 @@ test/
 
 > Session log: 2026-11-30 Claude Opus took over from Gemini Antigravity (conversation `af911977-603f-47a6-ab10-cccf79fa59fd`). Keep this checklist and section 4 current after every round, even short ones.
 
+0a. **Latency: Google or anti-bot? (open)**: the user asked whether the 3-65s first-content swings are Google load or bot treatment. Planned experiment: send identical Hydrogen prompts at the same time from the user's own Chrome (Claude in Chrome extension; tabs `gemini.google.com/u/1/app` and `/u/3/app` are signed into both accounts) and from the proxy's Chromium, and compare first-content latency. On 2026-11-30 neither the Claude in Chrome extension nor a `:9222` Chrome DevTools endpoint was reachable, so it is still pending.
 0. **Neon in automated Chromium (open, paused by the user)**: re-test `gemini-4-neon` once Google's "high demand" period passes; if it still stalls only under automation while the user's Chrome answers, compare BotGuard/WAA payloads (`req0.1.8.5.1.4`, 2.6 KB) between the two. Video (`/v1/videos/generations`) defaults to `gemini-4-neon` and its only live attempt timed out at 420s during the stall: verify Veo under Hydrogen when the user okays spending video quota.
 
 

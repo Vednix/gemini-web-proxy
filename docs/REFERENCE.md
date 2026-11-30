@@ -8,6 +8,7 @@
 | `gemini-web` | `src/proxy.mjs` | Start OpenAI HTTP proxy (`--account`, `--accounts`, `--strategy`, `--max-active-browsers`, `--port`, `--host`) |
 | `gemini-web-login` | `src/login.mjs` | Sign in natively (`Desktop`, `--x11`, `--vnc`, `--refresh`, `--status`, `--export`, `--import`) |
 | `gemini-web-accounts` | `src/accounts.mjs` | Interactive & scripted multi-account + RAM limit manager (`--interactive`, `--list`, `--add`, `--refresh`, `--remove`) |
+| `gemini-web-settings` | `src/advanced-settings.mjs` | Advanced settings menu (menu option 13): email privacy, parallel tabs, stalled-reply watchdog, fallback model, reply timeout, temporary chats (`--list`, `--set KEY=VALUE`) |
 | `gemini-web-logs` | `src/log-settings.mjs` | View log tail, set `GEMINI_WEB_LOG_LEVEL`, or clear log files (`--status`, `--level`, `--clear`) |
 | `gemini-web-models` | `src/choose-models.mjs` | Interactive / CLI visibility filter (`--list`, `--select`, `--text`, `--images`, `--videos`, `--all`) |
 | `gemini-web-system-prompt` | `src/set-system-prompt.mjs` | Set global or per-model system prompt (`--list`, `--all`, `--model`, `--file`, `--remove`) |

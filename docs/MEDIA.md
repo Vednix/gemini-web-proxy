@@ -30,6 +30,8 @@ OpenAI `size` mappings:
 Response is **stateless** on the proxy server (nothing is written to disk): it returns `b64_json` + `mime_type` by default, or an in-memory `data:<mime>;base64,...` `url` when `response_format: "url"` is requested.
 
 ### `POST /v1/images/edits`
+`aspect_ratio` is applied through Gemini's "Aspect ratio" chip (verified 2026-11-30: `1:1` -> 1024x1024, `9:16` -> 768x1376). Images come back as JPEG (`image/jpeg`) regardless of the requested name. Responses carry `X-Gemini-Served-Model` (for example `Nano Banana 2.1`).
+
 Accepts either `multipart/form-data` (`image`, `prompt`, `size`) or JSON (`image` base64/data URL, `prompt`, `aspect_ratio`).
 
 ---

@@ -813,6 +813,79 @@ class GeminiTab {
     return verified;
   }
 
+  /**
+   * With a media tool active, Gemini shows an "Aspect ratio" chip that opens a menu of
+   * menuitemradio options (1:1, 9:16, 3:4, 4:3, 16:9 for images; 16:9, 9:16 for video). Nothing
+   * is checked by default, so without this Gemini picks the shape itself (a 1:1 request came
+   * back 1376x768). Returns true when the option ends up checked.
+   */
+  async _selectAspectRatio(ratio) {
+    const want = String(ratio).trim();
+    // The chip reads "Aspect ratio" (icon glyph eats the "s") until a ratio is picked, then "1:1"
+    // with aria-label "Aspect ratio, 1:1".
+    const chipRect = await this._eval(`(() => {
+      const b = [...document.querySelectorAll('button')].find((el) => {
+        const r = el.getBoundingClientRect();
+        if (!(r.width > 0 && r.height > 0)) return false;
+        const txt = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+        return /pect ratio|propor/.test(txt);
+      });
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    })()`);
+    if (!chipRect || !(await this._realClickRect(chipRect))) return false;
+    const findOption = () =>
+      this._eval(`((want) => {
+        const items = [...document.querySelectorAll('[role="menuitemradio"]')].filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+        const target = items.find((el) => (el.innerText || '').replace(/\\s+/g, '').trim() === want);
+        if (!target) return items.length ? { missing: true } : null;
+        const r = target.getBoundingClientRect();
+        return {
+          checked: target.getAttribute('aria-checked') === 'true',
+          rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+        };
+      })(${JSON.stringify(want)})`);
+    // The menu slides in; clicking before it settles lands on the wrong spot, so wait until the
+    // option's rect is identical on two consecutive reads.
+    let option = null;
+    let prevKey = '';
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline) {
+      option = await findOption();
+      const key = option?.rect ? JSON.stringify(option.rect) : '';
+      if (key && key === prevKey) break;
+      prevKey = key;
+      await sleep(150);
+    }
+    if (!option?.rect) {
+      await this._dismissOverlays();
+      return false;
+    }
+    if (!option.checked) {
+      await this._realClickRect(option.rect);
+      await sleep(250);
+    }
+    if (await this._eval(`Boolean(document.querySelector('[role="menuitemradio"]'))`).catch(() => false)) {
+      await this._dismissOverlays();
+      await sleep(150);
+    }
+    // After a pick the chip itself turns into the ratio (aria-label "Aspect ratio, 1:1").
+    const confirmed = Boolean(
+      await this._eval(`((want) => [...document.querySelectorAll('button')].some((b) => {
+        const r = b.getBoundingClientRect();
+        if (!(r.width > 0 && r.height > 0)) return false;
+        const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+        return (aria.includes('aspect') || aria.includes('propor')) && aria.replace(/\\s+/g, '').endsWith(want);
+      }))(${JSON.stringify(want)})`).catch(() => false),
+    );
+    this.log.debug(`Aspect ratio ${want}: ${confirmed ? 'selected' : 'not confirmed'}`);
+    return confirmed;
+  }
+
   async _selectMediaTool(tool, aspectRatio = '') {
     if (!tool) return;
     const opened = await this._realClickSelector('button[aria-label*="Upload & tools" i]');
@@ -854,8 +927,10 @@ class GeminiTab {
     }
 
     if (aspectRatio) {
-      await this._realClickSelector('button, [role="radio"], [role="option"], [role="menuitem"]', [aspectRatio]);
-      await new Promise((r) => setTimeout(r, 150));
+      const applied = await this._selectAspectRatio(aspectRatio);
+      if (!applied) {
+        this.log.warn(`Gemini aspect-ratio control did not accept "${aspectRatio}"; Gemini will choose the ratio.`);
+      }
     }
   }
 

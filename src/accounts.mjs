@@ -232,9 +232,17 @@ async function runVerifyUpdate(baseConfig, { updateMode = false, vnc = false, x1
     return;
   }
 
+  // Each check can take several seconds (and may reopen the saved browser profile), so show a
+  // line per account instead of a silent pause that looks like a hang.
   const results = [];
-  for (const id of ids) {
-    results.push(await verifySingleAccount(baseConfig.configDir, id));
+  for (const [i, id] of ids.entries()) {
+    const startedAt = Date.now();
+    console.log(`  ${ui.dim(`[${i + 1}/${ids.length}] checking the "${id}" session with Google...`)}`);
+    const res = await verifySingleAccount(baseConfig.configDir, id);
+    results.push(res);
+    console.log(
+      `  ${ui.dim(`        ${res.ok ? 'valid' : 'needs sign-in'} (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`)}`,
+    );
   }
   const valid = results.filter((r) => r.ok);
   const expired = results.filter((r) => !r.ok);

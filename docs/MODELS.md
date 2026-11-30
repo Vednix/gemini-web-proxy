@@ -14,6 +14,8 @@ Instead of exposing separate OpenAI model IDs per thinking depth (`-low`, `-medi
 | **Gemini 4 Carbon** | `gemini-4-carbon` | `medium` | `low`, `medium`, `high` | **Google AI Ultra** _(403 on Pro)_ |
 | **Gemini 3.5 Flash-Lite** | `gemini-3.5-flash-lite` | _(fixed)_ | `—` | Fallback / when listed by `otAQ7b` |
 
+> **Served thinking level codes**: `gemini_web.served_thinking_level` is Google's internal enum, not an ordinal: `1` = Low, `4` = Medium, `2` = High (`THINKING_LEVELS` in `src/lib/models.mjs`). `reasoning_content` is streamed only when Gemini Web exposes its thoughts, which in practice happens at `high`; `low`/`medium` replies usually carry no thoughts even though the model reasons.
+
 > **Accepted Reasoning Aliases on Requests**: `reasoning_effort`, `reasoningEffort`, `reasoning.effort`, `thinking_level`, `thinking.level`, `thinking.budget_tokens` (`<=2048` -> `low`, `<=12000` -> `medium`, `>12000` -> `high`), plus `-low` / `-medium` / `-high` ID suffixes (e.g. `gemini-4-neon-high`).
 
 ---

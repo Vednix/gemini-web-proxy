@@ -896,6 +896,7 @@ if [ "$INSTALLED" = 1 ] && [ "$ACTION" != update ] && [ "$ARGC" = 0 ] && [ "$TTY
     opt 6 "Choose which models your apps see" "(all, fast, thinking, or one by one)"
     opt 7 "Set a system prompt" "(global or per-model)"
     if autostart_on; then opt 8 "Stop starting it at boot"; else opt 8 "Start it automatically at boot"; fi
+    opt 13 "Advanced settings" "(email privacy, parallel tabs, stalled replies, fallback, timeouts)"
     section "Problems"
     opt 9 "Diagnose a problem & live quotas"
     opt 10 "Logs" "(view, log level, delete)"
@@ -966,6 +967,11 @@ if [ "$INSTALLED" = 1 ] && [ "$ACTION" != update ] && [ "$ARGC" = 0 ] && [ "$TTY
           MODE=update
           step "1/6" "Node.js & Browser"; ok "Node.js $(node -v)"
           break ;;
+      13) if [ -f "$INSTALL_DIR/src/advanced-settings.mjs" ]; then
+            set +e; node "$INSTALL_DIR/src/advanced-settings.mjs" </dev/tty; code=$?; set -e
+            if [ "$code" = 0 ]; then restart_checked; fi
+            continue
+          else warn "update first (option 11) to get Advanced settings"; fi ;;
       12) if yesno "Uninstall Gemini Web Proxy? [y/N] " n; then
             if yesno "Also delete accounts, cookies, Portable Chrome & settings? [y/N] " n; then PURGE=1; fi
             uninstall

@@ -801,10 +801,20 @@ function Show-Menu {
       $maxRaw = Get-Setting 'GEMINI_WEB_MAX_ACTIVE_BROWSERS'
       $acctsRaw = Get-Setting 'GEMINI_WEB_ACCOUNTS'
       $poolCount = 1
-      if ($acctsRaw) { $poolCount = @($acctsRaw.Split(',') | Where-Object { $_.Trim() }).Count; if ($poolCount -lt 1) { $poolCount = 1 } }
-      $maxNum = 1
-      if ($maxRaw -and [int]::TryParse($maxRaw, [ref]$maxNum)) { if ($maxNum -lt 1) { $maxNum = 1 } } elseif ($poolCount -gt 1) { $maxNum = 2 }
-      $estGb = [math]::Round((0.07 + ([math]::Min($maxNum, $poolCount) * 1.05)), 1)
+      if ($acctsRaw) { $poolCount = @($acctsRaw.Split(',') | Where-Object { $_.Trim() }).Count }
+      else {
+        # Unset GEMINI_WEB_ACCOUNTS = every signed-in account is pooled by the proxy.
+        $poolCount = @(Get-ChildItem -Path (Join-Path $ConfigDir 'accounts') -Filter 'session.json' -Recurse -ErrorAction SilentlyContinue).Count
+        if (Test-Path (Join-Path $ConfigDir 'session.json')) { $poolCount++ }
+      }
+      if ($poolCount -lt 1) { $poolCount = 1 }
+      $maxNum = 2
+      if ($maxRaw -and [int]::TryParse($maxRaw, [ref]$maxNum)) { if ($maxNum -lt 1) { $maxNum = 1 } }
+      $tabsNum = 2
+      $tabsRaw = Get-Setting 'GEMINI_WEB_TABS_PER_ACCOUNT'
+      if ($tabsRaw -and [int]::TryParse($tabsRaw, [ref]$tabsNum)) { if ($tabsNum -lt 1) { $tabsNum = 1 } }
+      $perBrowserGb = 1.05 + (($tabsNum - 1) * 0.3)
+      $estGb = [math]::Round((0.07 + ([math]::Min($maxNum, $poolCount) * $perBrowserGb)), 1)
       if ($ramGb -lt 1.8) {
         Write-Host "   [!] Low-end machine detected (${ramGb} GB RAM): Chrome needs ~1 GB RAM (+ swap); even 1 browser may be unstable." -ForegroundColor Yellow
       } elseif ($ramGb -lt 2.6) {
@@ -824,6 +834,7 @@ function Show-Menu {
   Option '6' 'Choose which models your apps see' '(all, fast, thinking, or one by one)'
   Option '7' 'Set a system prompt' '(global or per-model)'
   if ($autostart) { Option '8' 'Stop starting it at Windows sign-in' } else { Option '8' 'Start it automatically at Windows sign-in' }
+  Option '13' 'Advanced settings' '(email privacy, parallel tabs, stalled replies, fallback, timeouts)'
   Section 'Problems'
   Option '9' 'Diagnose a problem & live quotas'
   Option '10' 'Logs' '(view, log level, delete)'
@@ -920,6 +931,15 @@ function Show-Menu {
         $script:Quit = $true
         return
       }
+    }
+    '13' {
+      $advPath = Join-Path $InstallDir 'srcdvanced-settings.mjs'
+      if (Test-Path $advPath) {
+        Write-Host ''
+        $p = Start-Process -FilePath $script:NodeExe -ArgumentList @("`"$advPath`"") -NoNewWindow -Wait -PassThru
+        if ($p.ExitCode -eq 0) { Restart-Proxy }
+        $script:SkipPause = $true
+      } else { Warn 'update first (option 11) to get Advanced settings' }
     }
     '12' {
       $removeData = Confirm-Uninstall

@@ -9,6 +9,9 @@
   - Streaming responses now report the served model in the final chunk (`gemini_web`).
 - **Parallel tabs per account** (`GEMINI_WEB_TABS_PER_ACCOUNT`, default `2`, max `6`): one Chromium per account hosts several Gemini tabs opened on demand, so turns for the same account run in parallel (~0.3 GB RAM per extra tab, included in the RAM advisor). A broken extra tab is closed without restarting the browser.
 - **Automatic multi-account pool & summed quotas**: with `GEMINI_WEB_ACCOUNTS` unset the proxy now serves every signed-in account on the one port (previously only `default` unless the variable was written). `GET /health` and `GET /v1/quota` (without `X-Gemini-Account`) report the summed 5h/weekly windows (2 x AI Pro = 4,800 / 96,768) plus a per-account breakdown. Simultaneous requests are spread by in-flight load reserved at routing time.
+- **Image aspect ratio actually applied**: `aspect_ratio` now opens Gemini's "Aspect ratio" chip and waits for the menu to settle before picking (previously ignored: a `1:1` request came back 1376x768). Image/video responses add `X-Gemini-Served-Model`.
+- **Advanced settings menu** (option 13 in `install.ps1` / `install.sh`, `gemini-web-settings`): `GEMINI_WEB_EXPOSE_EMAIL`, `GEMINI_WEB_TABS_PER_ACCOUNT`, `GEMINI_WEB_FIRST_FRAME_TIMEOUT_MS`, `GEMINI_WEB_STALL_FALLBACK`, `GEMINI_WEB_TIMEOUT_MS`, `GEMINI_WEB_TEMP_CHAT`.
+- **Update shows progress**: the session check run by `11) Update` prints one line per account with its result and duration instead of a silent pause. The Windows menu RAM estimate counts auto-pooled accounts and extra tabs.
 - Chromium now launches on `about:blank` so Gemini loads once, after the interceptor is installed.
 
 - **Canonical Model IDs, `reasoning_effort`, & Enriched `/v1/models` Contract**:

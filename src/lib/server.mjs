@@ -54,6 +54,14 @@ function quotaHeaders(slot, catalog) {
   return headers;
 }
 
+/** Quota headers plus the model Gemini actually used for an image/video response. */
+function mediaHeaders(slot, catalog, out) {
+  const headers = quotaHeaders(slot, catalog);
+  const served = out?.gemini_web?.served_model;
+  if (served) headers['X-Gemini-Served-Model'] = String(served);
+  return headers;
+}
+
 function applyQuotaHeaders(res, slot, catalog) {
   for (const [k, v] of Object.entries(quotaHeaders(slot, catalog))) {
     res.setHeader(k, v);
@@ -623,7 +631,7 @@ export function createProxyServer({
             durationMs: Date.now() - startedAt,
           });
           scheduleQuotaRefresh(slot);
-          sendJson(res, 200, out, quotaHeaders(slot, catalog));
+          sendJson(res, 200, out, mediaHeaders(slot, catalog, out));
         } catch (err) {
           slot.usageTracker.recordRequest({
             endpoint: '/v1/images/generations',
@@ -675,7 +683,7 @@ export function createProxyServer({
             durationMs: Date.now() - startedAt,
           });
           scheduleQuotaRefresh(slot);
-          sendJson(res, 200, out, quotaHeaders(slot, catalog));
+          sendJson(res, 200, out, mediaHeaders(slot, catalog, out));
         } catch (err) {
           slot.usageTracker.recordRequest({
             endpoint: '/v1/images/edits',
@@ -711,7 +719,7 @@ export function createProxyServer({
             durationMs: Date.now() - startedAt,
           });
           scheduleQuotaRefresh(slot);
-          sendJson(res, 200, out, quotaHeaders(slot, catalog));
+          sendJson(res, 200, out, mediaHeaders(slot, catalog, out));
         } catch (err) {
           slot.usageTracker.recordRequest({
             endpoint: '/v1/videos/generations',

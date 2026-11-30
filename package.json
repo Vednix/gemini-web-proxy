@@ -21,6 +21,7 @@
     "gemini-web-preflight": "src/preflight.mjs",
     "gemini-web-models": "src/choose-models.mjs",
     "gemini-web-logs": "src/log-settings.mjs",
+    "gemini-web-settings": "src/advanced-settings.mjs",
     "gemini-web-system-prompt": "src/set-system-prompt.mjs",
     "gemini-web-mcp": "src/mcp-media.mjs"
   },
