@@ -933,7 +933,7 @@ function Show-Menu {
       }
     }
     '13' {
-      $advPath = Join-Path $InstallDir 'srcdvanced-settings.mjs'
+      $advPath = Join-Path $InstallDir 'src\advanced-settings.mjs'
       if (Test-Path $advPath) {
         Write-Host ''
         $p = Start-Process -FilePath $script:NodeExe -ArgumentList @("`"$advPath`"") -NoNewWindow -Wait -PassThru

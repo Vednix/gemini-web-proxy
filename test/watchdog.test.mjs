@@ -3,6 +3,7 @@ import test from 'node:test';
 import { contentWatchdogWindow, createNoResponseError, modeButtonToken } from '../src/lib/browser-engine.mjs';
 import { loadConfig } from '../src/lib/config.mjs';
 import { parseAccountModels } from '../src/lib/models.mjs';
+import { isGeminiServerExtensionError } from '../src/lib/emulate.mjs';
 import { resolveStallFallback } from '../src/lib/server.mjs';
 
 function proCatalog({ neonUnlocked = true } = {}) {
@@ -72,4 +73,15 @@ test('resolveStallFallback keeps the reasoning effort and never falls back to th
   assert.equal(resolveStallFallback({ stallFallback: 'gemini-4-hydrogen' }, slot, hydrogen), null);
   assert.equal(resolveStallFallback({ stallFallback: '' }, slot, neonHigh), null);
   assert.equal(resolveStallFallback({ stallFallback: 'gemini-4-hydrogen' }, { catalogCache: null }, neonHigh), null);
+});
+
+test('isGeminiServerExtensionError recognises Gemini error banners seen live', () => {
+  assert.equal(isGeminiServerExtensionError('Sorry, something went wrong. Please try your request again.'), true);
+  assert.equal(isGeminiServerExtensionError('Sorry, something went wrong.'), true);
+  assert.equal(isGeminiServerExtensionError('I seem to be encountering an error. Can I try something else for you?'), true);
+  assert.equal(isGeminiServerExtensionError('I encountered an error doing what you asked. Could you try again?'), true);
+  assert.equal(
+    isGeminiServerExtensionError('The log says "Sorry, something went wrong." because the upload failed; retry the upload.'),
+    false,
+  );
 });

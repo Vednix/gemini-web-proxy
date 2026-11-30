@@ -398,7 +398,15 @@ export function isGeminiServerExtensionError(text = '', hasTools = false) {
   if (!s) return false;
   if (/I encountered an error doing what you asked\.\s*Could you try again\?/i.test(s)) return true;
   if (/I'm having a hard time fulfilling your request/i.test(s)) return true;
-  if (/Sorry, something went wrong\.?\s*$/i.test(s) && s.length < 120) return true;
+  // Gemini's own error banners, seen verbatim on 2026-11-30 (short replies only, so a real answer
+  // that quotes them is not retried).
+  if (
+    s.length < 160 &&
+    (/^Sorry, something went wrong\.?(\s*Please try (your request )?again\.?)?$/i.test(s) ||
+      /^I seem to be encountering an error(?=[\s.,!])/i.test(s))
+  ) {
+    return true;
+  }
   if (
     hasTools &&
     (/Google Drive Activity|Workspace extension/i.test(s) ||
