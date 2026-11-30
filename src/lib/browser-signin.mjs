@@ -10,6 +10,16 @@ import { chooseLinuxSignInTransport, runHeadlessVncSignIn } from './vnc-login.mj
 
 export const DBSC_DISABLED_FEATURES = 'DeviceBoundSessions,BoundSessionCredentials,EnableBoundSessionCredentials';
 
+/**
+ * Launch flags that stop Chromium from advertising automation to the pages it loads:
+ * without this, navigator.webdriver is true (even in a visible window) whenever DevTools drives it.
+ * An automated session that self-identifies degrades on Gemini within hours (measured 2026-11-30).
+ */
+export const AUTOMATION_MASK_FLAGS = ['--disable-blink-features=AutomationControlled'];
+
+/** Headless reports an 800x600 screen smaller than its own window; declare a common desktop screen. */
+export const HEADLESS_SCREEN_FLAG = '--screen-info={0,0 1920x1080}';
+
 export function linuxServerFlags(platform = process.platform, env = process.env, getuid = process.getuid) {
   if (platform !== 'linux') return [];
   const flags = ['--disable-dev-shm-usage', '--password-store=basic'];
@@ -170,6 +180,7 @@ export async function refreshSessionFromProfile(config, options = {}) {
     `--user-data-dir=${config.profileDir}`,
     '--remote-debugging-port=0',
     `--disable-features=${DBSC_DISABLED_FEATURES}`,
+    ...AUTOMATION_MASK_FLAGS,
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-gpu',
@@ -264,6 +275,7 @@ export async function interactiveSignIn(config, options = {}) {
   const chromeArgs = [
     `--user-data-dir=${config.profileDir}`,
     `--disable-features=${DBSC_DISABLED_FEATURES}`,
+    ...AUTOMATION_MASK_FLAGS,
     '--no-first-run',
     '--no-default-browser-check',
     ...linuxServerFlags(),
@@ -357,6 +369,7 @@ export async function hydrateProfileFromSession(config, session, options = {}) {
       `--user-data-dir=${config.profileDir}`,
       '--remote-debugging-port=0',
       `--disable-features=${DBSC_DISABLED_FEATURES}`,
+      ...AUTOMATION_MASK_FLAGS,
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-gpu',

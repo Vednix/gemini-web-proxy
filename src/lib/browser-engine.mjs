@@ -6,6 +6,8 @@ import {
   extractSessionFromCdp,
   findChromeExecutable,
   hydrateCookiesToCdp,
+  AUTOMATION_MASK_FLAGS,
+  HEADLESS_SCREEN_FLAG,
   linuxServerFlags,
 } from './browser-signin.mjs';
 import { CdpClient, fetchJsonTargets, waitForDevToolsActivePort } from './cdp.mjs';
@@ -14,6 +16,7 @@ import { ensurePrivateDir, writeSecretJson } from './env.mjs';
 import { httpsRequest } from './http.mjs';
 import { createLogger } from './log.mjs';
 import { computeTextDelta, decodeStreamFrame, WebChannelStreamParser } from './proto.mjs';
+import { buildUserAgentOverride, readBrowserIdentity } from './stealth.mjs';
 
 const APP_URL = 'https://gemini.google.com/app?hl=en';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -229,6 +232,7 @@ export class BrowserEngine {
 
   async _start() {
     await this._teardown();
+    this.uaOverride = undefined; // re-read per launch: Chrome may have been updated
 
     const chromeExe = findChromeExecutable(this.config.chromePath, this.config.configDir);
     if (!chromeExe) {
@@ -252,6 +256,8 @@ export class BrowserEngine {
       `--user-data-dir=${this.config.profileDir}`,
       '--remote-debugging-port=0',
       `--disable-features=${DBSC_DISABLED_FEATURES}`,
+      ...(this.config.stealth !== false ? AUTOMATION_MASK_FLAGS : []),
+      ...(this.config.stealth !== false && this.config.headless ? [HEADLESS_SCREEN_FLAG] : []),
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-background-timer-throttling',
@@ -320,6 +326,22 @@ export class BrowserEngine {
 
     this.started = true;
     this.log.info(`BrowserEngine connected and composer ready (up to ${this.maxTabs} tab(s)).`);
+  }
+
+  /**
+   * Before a tab first loads Gemini: in headless mode, present the visible-Chrome identity
+   * (see stealth.mjs). Read once per launch, applied to every tab. GEMINI_WEB_STEALTH=0 turns it off.
+   */
+  async _applyIdentity(tab) {
+    if (this.config.stealth === false || !this.config.headless) return;
+    try {
+      if (this.uaOverride === undefined) {
+        this.uaOverride = buildUserAgentOverride(await readBrowserIdentity(tab.pageCdp));
+      }
+      if (this.uaOverride) await tab.pageCdp.send('Emulation.setUserAgentOverride', this.uaOverride);
+    } catch (err) {
+      this.log.warn(`Could not hide the headless browser identity: ${err.message}`);
+    }
   }
 
   async _attachTab(wsUrl, targetId = null) {
@@ -505,6 +527,8 @@ class GeminiTab {
     this.pageCdp.on('Page.javascriptDialogOpening', () => {
       this.pageCdp?.send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
     });
+
+    await this.engine._applyIdentity(this);
 
     // Reload clean /app?hl=en so the document interceptor is guaranteed active on all frames
     await this._navigateFresh(APP_URL, 25000);

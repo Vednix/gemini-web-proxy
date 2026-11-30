@@ -216,6 +216,8 @@ export function loadConfig(env = process.env, overrides = {}) {
     authJsonPath: defaultAuthJsonPath(env),
     chromePath: String(env.GEMINI_WEB_CHROME_PATH ?? fileConfig.chromePath ?? ''),
     headless: (env.GEMINI_WEB_HEADLESS ?? (fileConfig.headless === false ? '0' : '1')) !== '0',
+    // Hide automation tells from Gemini (navigator.webdriver, "HeadlessChrome" UA, 800x600 screen).
+    stealth: (env.GEMINI_WEB_STEALTH ?? (fileConfig.stealth === false ? '0' : '1')) !== '0',
     temporaryChat: (env.GEMINI_WEB_TEMP_CHAT ?? (fileConfig.temporaryChat === false ? '0' : '1')) !== '0',
     requestTimeoutMs: Number.isFinite(Number(timeoutRaw)) && Number(timeoutRaw) > 0 ? Number(timeoutRaw) : 300000,
     // Cancel a turn when Gemini has not streamed a single frame (cid/rid/text) within this window.
