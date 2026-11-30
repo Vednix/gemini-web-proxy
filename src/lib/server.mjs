@@ -79,6 +79,9 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
 }
 
 const MAX_IMAGE_RETRIES = 2;
+// Gemini sometimes answers with its own error banner or an invalid envelope twice in a row
+// (seen in tool-calling stress runs on 2026-11-30), so a reply is corrected up to twice.
+const MAX_REPLY_RETRIES = 2;
 
 /**
  * Model to retry on when the requested one accepted the prompt but never streamed a frame
@@ -832,8 +835,8 @@ export function createProxyServer({
               let totalThoughts = turn1.thoughts || '';
               let parsed = parseEmulatedResponse(finalText, stagedState.activeTools, body.tool_choice);
 
-              if (parsed.needsRetry && !abortController.signal.aborted) {
-                logger.warn(`Retrying turn for ${modelLabel}: ${parsed.retryHint}`);
+              for (let attempt = 1; parsed.needsRetry && attempt <= MAX_REPLY_RETRIES && !abortController.signal.aborted; attempt++) {
+                logger.warn(`Retrying turn for ${modelLabel} (${attempt}/${MAX_REPLY_RETRIES}): ${parsed.retryHint}`);
                 const retryPrompt = `${stagedState.prompt}\n\n[CORRECTION REQUIRED]\n${parsed.retryHint}`;
                 const turn2 = await slot.engine.generateTurn({
                   model: turn1.effectiveModel || resolvedModel,
@@ -968,8 +971,8 @@ export function createProxyServer({
           });
           let parsed = parseEmulatedResponse(turn.text, stagedState.activeTools, body.tool_choice);
 
-          if (parsed.needsRetry && !abortController.signal.aborted) {
-            logger.warn(`Retrying non-streaming turn for ${modelLabel}: ${parsed.retryHint}`);
+          for (let attempt = 1; parsed.needsRetry && attempt <= MAX_REPLY_RETRIES && !abortController.signal.aborted; attempt++) {
+            logger.warn(`Retrying non-streaming turn for ${modelLabel} (${attempt}/${MAX_REPLY_RETRIES}): ${parsed.retryHint}`);
             const retryPrompt = `${stagedState.prompt}\n\n[CORRECTION REQUIRED]\n${parsed.retryHint}`;
             const firstTurn = turn;
             turn = await slot.engine.generateTurn({

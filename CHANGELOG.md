@@ -13,6 +13,9 @@
 - **Advanced settings menu** (option 13 in `install.ps1` / `install.sh`, `gemini-web-settings`): `GEMINI_WEB_EXPOSE_EMAIL`, `GEMINI_WEB_TABS_PER_ACCOUNT`, `GEMINI_WEB_FIRST_FRAME_TIMEOUT_MS`, `GEMINI_WEB_STALL_FALLBACK`, `GEMINI_WEB_TIMEOUT_MS`, `GEMINI_WEB_TEMP_CHAT`.
 - **Update shows progress**: the session check run by `11) Update` prints one line per account with its result and duration instead of a silent pause. The Windows menu RAM estimate counts auto-pooled accounts and extra tabs.
 - **Clean-profile re-sign-in**: menu `3) Sign in again` and the accounts menu offer "Start from a clean browser profile?" (`src/lib/fresh-profile.mjs`; the old profile is restored if sign-in fails). An aged proxy profile answered with 50-78s delays where a fresh sign-in of the same account answered in 3-10s.
+- **Agent reliability**: Gemini's own error banners ("Sorry, something went wrong. Please try your request again.", "I seem to be encountering an error...") are retried instead of returned as answers, and a bad reply is corrected up to twice. New `scripts/stress/tool-loop.mjs` multi-turn tool-calling stress runner (2/3 streaming runs passed before the double retry; failures were Gemini banners and slow steps).
+- **Video**: Veo turns default to `gemini-4-hydrogen` (`GEMINI_WEB_VIDEO_CHAT_MODEL`), and the video aspect chip ("Landscape (16:9)" / "Portrait (9:16)") is selected. Live Veo output is still unverified.
+- **Fix**: menu option 13 on Windows pointed at a corrupted path and never opened Advanced settings.
 - Chromium now launches on `about:blank` so Gemini loads once, after the interceptor is installed.
 
 - **Canonical Model IDs, `reasoning_effort`, & Enriched `/v1/models` Contract**:
