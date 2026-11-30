@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isBlankImage } from './blank-image.mjs';
 import { resolveModelRequest } from './models.mjs';
+import { isGeminiServerExtensionError } from './emulate.mjs';
 import { classifyMediaRefusal } from './refusal.mjs';
 
 const SIZE_TO_RATIO = {
@@ -27,6 +28,21 @@ export function aspectRatioFromSize(size, explicitAspectRatio = '') {
     return SIZE_TO_RATIO[String(size).trim()];
   }
   return '1:1';
+}
+
+
+/**
+ * Run a media turn, retrying once when Gemini answers with one of its transient error banners
+ * ("Sorry, something went wrong", "I'm having a hard time fulfilling your request") instead of
+ * media. Seen live on image and video turns on 2026-11-30.
+ */
+export async function generateMediaTurn(engine, options, attempts = 2) {
+  let turn = null;
+  for (let i = 1; i <= attempts; i++) {
+    turn = await engine.generateTurn(options);
+    if ((turn.mediaUrls || []).length > 0 || !isGeminiServerExtensionError(turn.text || '')) return turn;
+  }
+  return turn;
 }
 
 export function upgradeGoogleImageUrl(urlStr) {
@@ -270,7 +286,7 @@ export async function generateImage({ engine, catalog, body = {} }) {
   const aspectRatio = aspectRatioFromSize(body.size, body.aspect_ratio);
   const responseFormat = String(body.response_format || 'b64_json').toLowerCase();
 
-  const turn = await engine.generateTurn({
+  const turn = await generateMediaTurn(engine, {
     model,
     prompt,
     tool: 'image',
@@ -349,7 +365,7 @@ export async function editImage({ engine, catalog, fields = {}, files = [], body
     const aspectRatio = aspectRatioFromSize(params.size, params.aspect_ratio);
     const responseFormat = String(params.response_format || 'b64_json').toLowerCase();
 
-    const turn = await engine.generateTurn({
+    const turn = await generateMediaTurn(engine, {
       model,
       prompt,
       attachments: [staged.filePath],

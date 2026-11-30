@@ -26,6 +26,16 @@ export function classifyMediaRefusal(turnText, mediaKind = 'image') {
     return err;
   }
 
+  // Gemini's own transient error banners (no policy decision involved): retryable.
+  if (/something went wrong|having a hard time fulfilling|encountered an error doing|encountering an error/i.test(msg)) {
+    const err = new Error(`Gemini failed to generate the ${label} (transient Gemini error); retry later. Gemini response: ${msg.slice(0, 400)}`);
+    err.statusCode = 503;
+    err.errorType = 'server_error';
+    err.errorCode = 'gemini_error';
+    err.geminiMessage = msg;
+    return err;
+  }
+
   if (
     /cannot (generate|create|produce|fulfill|depict)|can't (generate|create|produce|help with|depict)|unable to (generate|create|produce)|against .*polic|safety guidelines|content policy|\bnsfw\b|sexually explicit|inappropriate|violat(es|ing)|não posso (gerar|criar|produzir)|diretrizes de segurança/i.test(
       msg,

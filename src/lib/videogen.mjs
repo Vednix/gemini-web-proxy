@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { mediaItem } from './imagegen.mjs';
+import { generateMediaTurn, mediaItem } from './imagegen.mjs';
 import { resolveModelRequest } from './models.mjs';
 import { classifyMediaRefusal } from './refusal.mjs';
 
@@ -87,7 +87,7 @@ export async function generateVideo({ engine, catalog, body = {} }) {
     // Veo answers first with "generating your video, check back later" and later swaps that reply
     // for the finished <video> inside the saved conversation, so the turn runs in a normal
     // (non-temporary) chat that can be reopened (GEMINI_WEB_VIDEO_TEMP_CHAT=1 restores temporary).
-    const turn = await engine.generateTurn({
+    const turn = await generateMediaTurn(engine, {
       model,
       prompt,
       attachments,
