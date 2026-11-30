@@ -59,6 +59,7 @@ $StartupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'Gemini Web P
 $FirewallPrefix = 'Gemini Web Proxy (TCP'
 $Interactive = -not $Yes
 $script:MenuDone = $false
+$script:ReloadMenu = $false
 $script:Quit = $false
 $script:CloseText = 'Press Enter to close'
 $script:UpdateState = $null
@@ -882,10 +883,11 @@ function Show-Menu {
       $script:UpdateState = $null
       Write-Host ''
       Read-Host '  Press Enter to open the updated menu' | Out-Null
-      $reloaded = Join-Path $InstallDir 'install.ps1'
-      if (Test-Path $reloaded) {
-        & $reloaded
-        $script:MenuDone = $true; $script:Quit = $true; return
+      if (Test-Path (Join-Path $InstallDir 'install.ps1')) {
+        $script:ReloadMenu = $true
+        $script:MenuDone = $true
+        $script:Quit = $true
+        return
       }
     }
     '12' {
@@ -918,7 +920,7 @@ function Main {
   if ($installed -and $Interactive -and -not $anyOption) {
     $script:MenuDone = $false
     do {
-      try { Show-Menu | Out-Host }
+      try { Show-Menu }
       catch {
         Write-Host ''
         Write-Host "  error: $($_.Exception.Message)" -ForegroundColor Red
@@ -937,6 +939,10 @@ try {
   Write-Host "  error: $($_.Exception.Message)" -ForegroundColor Red
 } finally {
   if ($script:TempDir -and (Test-Path $script:TempDir)) { Remove-Item $script:TempDir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+if ($script:ReloadMenu) {
+  $reloaded = Join-Path $InstallDir 'install.ps1'
+  if (Test-Path $reloaded) { & $reloaded }
 }
 if ($PSCommandPath -and $Interactive -and $Host.Name -eq 'ConsoleHost' -and -not $script:Quit) {
   Write-Host ''
