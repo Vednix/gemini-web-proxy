@@ -635,10 +635,12 @@ class GeminiTab {
    * Stop the reply and reload a clean /app; if that fails, tear Chromium down so the next request
    * starts a fresh browser.
    */
-  async _recoverAfterFailure(reason = '') {
+  async _recoverAfterFailure(reason = '', { stop = true } = {}) {
     if (!this.pageCdp || this.pageCdp.closed) return;
     try {
-      const stopped = await this._stopGeneration();
+      // Video turns must not be stopped: Stop cancels the server-side Veo job ("You stopped
+      // this task"); leaving the page lets it finish in the saved conversation.
+      const stopped = stop ? await this._stopGeneration() : false;
       if (stopped) await sleep(400);
       await this._navigateFresh(APP_URL, 20000);
       this.log.info(`Gemini tab reset after failed turn${reason ? ` (${reason})` : ''}.`);
@@ -1242,7 +1244,17 @@ class GeminiTab {
    * Reopen a saved conversation until its last reply carries a <video> (Veo result).
    * `isPending(text)` tells "still generating" apart from a final refusal/error reply.
    */
-  async waitForVideo(conversationId, { timeoutMs = 600000, pollMs = 5000, reloadMs = 45000, isPending = () => true } = {}) {
+  async waitForVideo(conversationId, options = {}) {
+    try {
+      return await this._waitForVideoInConversation(conversationId, options);
+    } finally {
+      // Leave the video conversation: a later turn on this tab would otherwise see its Stop button
+      // and click it, cancelling a Veo job that is still running.
+      await this._navigateFresh(APP_URL, 20000).catch(() => {});
+    }
+  }
+
+  async _waitForVideoInConversation(conversationId, { timeoutMs = 600000, pollMs = 5000, reloadMs = 45000, isPending = () => true } = {}) {
     const shortId = String(conversationId || '').replace(/^c_/, '');
     if (!shortId) throw new Error('No conversation id to wait for the video in.');
     const url = `https://gemini.google.com/app/${encodeURIComponent(shortId)}?hl=en`;
@@ -1262,7 +1274,8 @@ class GeminiTab {
         const urls = [...last.querySelectorAll('video, video source')]
           .map((v) => v.currentSrc || v.src || v.getAttribute('src') || '')
           .filter((u) => u.startsWith('https://'));
-        return { urls: [...new Set(urls)], text: (last.innerText || '').trim().slice(0, 600) };
+        const body = last.querySelector('message-content') || last;
+        return { urls: [...new Set(urls)], text: (body.innerText || '').trim().slice(0, 600) };
       })()`).catch(() => null);
       if (state) {
         text = state.text || text;
@@ -1570,7 +1583,7 @@ class GeminiTab {
       } catch (err) {
         // Callers (video) can reopen the saved conversation to read a reply the live tab never showed.
         if (latestCid && err && typeof err === 'object' && !err.conversationId) err.conversationId = latestCid;
-        await this._recoverAfterFailure(err.code || err.errorCode || 'turn failed');
+        await this._recoverAfterFailure(err.code || err.errorCode || 'turn failed', { stop: tool !== 'video' });
         throw err;
       }
       return result;
