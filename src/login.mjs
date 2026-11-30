@@ -9,7 +9,7 @@ import { loadConfig, parseCliOverrides, readJsonSafe } from './lib/config.mjs';
 import { writeSecretJson } from './lib/env.mjs';
 import { fetchAccountStatus, fetchGoogleAccountIdentity } from './lib/http.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
-import { parseAccountModels } from './lib/models.mjs';
+import { normalizeCatalogModels, parseAccountModels } from './lib/models.mjs';
 import { createTui } from './lib/tui.mjs';
 
 loadEnvFiles();
@@ -81,7 +81,7 @@ Options:
 
   if (args.has('--status')) {
     const session = readJsonSafe(config.sessionFile);
-    const catalog = readJsonSafe(config.modelsCacheFile);
+    const catalog = normalizeCatalogModels(readJsonSafe(config.modelsCacheFile));
     const unlocked = (catalog?.models || []).filter((m) => m.unlocked !== false);
     console.log(
       JSON.stringify(

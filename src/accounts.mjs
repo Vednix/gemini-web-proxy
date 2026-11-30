@@ -61,6 +61,79 @@ function removeAccountData(configDir, accountId) {
   }
 }
 
+async function runMenuSignIn(baseConfig) {
+  const rl = lineReader();
+  let changed = false;
+  try {
+    const recBrowsers = recommendMaxActiveBrowsers(os.totalmem());
+    const summaries = summarizeAccounts(baseConfig.configDir);
+    const activeIds = summaries.map((s) => s.accountId);
+
+    ui.section('Sign-in & Session Status');
+    for (let i = 0; i < summaries.length; i++) {
+      const a = summaries[i];
+      const auth = a.authenticated ? ui.green('active session') : ui.yellow('expired / not signed in');
+      const emailPart = a.email ? ` (${a.email})` : '';
+      const five = a.quota?.fiveHour;
+      const quotaPart = five ? `  5h=${five.remaining}/${five.total}` : '';
+      console.log(`   ${ui.violet('*')} ${a.accountId}${emailPart}  ${auth}${ui.dim(`${a.tier ? `  tier=${a.tier}` : ''}${quotaPart}`)}`);
+    }
+    console.log('');
+    ui.option(1, 'Add a new secondary Google account', '(opens a new isolated profile)');
+    summaries.forEach((a, idx) => {
+      const actionLabel = a.authenticated ? `Re-sign in to "${a.accountId}"` : `Sign in to "${a.accountId}"`;
+      const hint = a.email ? `(${a.email})` : '(primary profile)';
+      ui.option(idx + 2, actionLabel, hint);
+    });
+    ui.option(0, 'Back', '(return to menu)');
+
+    const pick = (await rl.question(ui.prompt('Choose', '0'))).trim();
+    if (!pick || pick === '0') {
+      process.exitCode = BACK;
+      return;
+    }
+
+    let targetId = '';
+    if (pick === '1') {
+      const raw = (await rl.question(ui.prompt('New account ID (short slug, e.g. work, personal)', 'work'))).trim() || 'work';
+      targetId = sanitizeAccountId(raw);
+    } else {
+      const idx = Number(pick) - 2;
+      if (!Number.isInteger(idx) || idx < 0 || idx >= summaries.length) {
+        process.exitCode = BACK;
+        return;
+      }
+      targetId = summaries[idx].accountId;
+    }
+
+    const cfg = loadConfig(process.env, { account: targetId });
+    const res = await interactiveSignIn(cfg, {});
+    const nextPool = [...new Set([...summaries.filter((s) => s.authenticated).map((s) => s.accountId), ...activeIds, targetId])];
+    if (nextPool.length > 1) {
+      const joinAns = (await rl.question(ui.prompt(`Enable multi-account pool with [${nextPool.join(', ')}]? [Y/n]`, 'Y'))).trim().toLowerCase();
+      if (!joinAns || joinAns.startsWith('y')) {
+        writeEnvValues(
+          {
+            GEMINI_WEB_ACCOUNTS: nextPool.join(','),
+            GEMINI_WEB_MAX_ACTIVE_BROWSERS: String(Math.max(Number(process.env.GEMINI_WEB_MAX_ACTIVE_BROWSERS || 0) || 0, recBrowsers)),
+            GEMINI_WEB_ACCOUNT_STRATEGY: process.env.GEMINI_WEB_ACCOUNT_STRATEGY || 'quota-aware',
+          },
+          envFilePath(),
+        );
+        process.env.GEMINI_WEB_ACCOUNTS = nextPool.join(',');
+      }
+    }
+    changed = true;
+    const signedEmail = res.session?.email || res.catalog?.email;
+    console.log(
+      `  ${ui.green('[ok]')} Signed in "${targetId}"${signedEmail ? ` as ${signedEmail}` : ''} (${res.catalog.tier}, ${res.cookieCount} cookies)`,
+    );
+  } finally {
+    rl.close();
+  }
+  if (!changed) process.exitCode = BACK;
+}
+
 async function runInteractive(baseConfig) {
   const rl = lineReader();
   let changed = false;
@@ -79,7 +152,7 @@ async function runInteractive(baseConfig) {
       ui.section(`Accounts & Multi-User Pool (${ramGb} GB RAM, ${cpus} vCPU)`);
       console.log(
         ui.dim(
-          `   Recommended max-active-browsers for ${ramGb} GB RAM: ${recBrowsers} (~0.9-1.2 GB RAM per warm Chrome; cold accounts stay at 0 MB)`,
+          `   Recommended max-active-browsers for ${ramGb} GB RAM: ${recBrowsers} (~0.9-1.2 GB RAM per warm Chrome; 2+ accounts can run concurrent requests)`,
         ),
       );
       console.log('');
@@ -114,7 +187,7 @@ async function runInteractive(baseConfig) {
       }
 
       if (choice === '1') {
-        const raw = (await rl.question(ui.prompt('Account name (e.g. default, work, personal)', 'work'))).trim() || 'work';
+        const raw = (await rl.question(ui.prompt('Account ID (e.g. default, work, personal)', 'work'))).trim() || 'work';
         const id = sanitizeAccountId(raw);
         const cfg = loadConfig(process.env, { account: id });
         const res = await interactiveSignIn(cfg, {});
@@ -140,9 +213,9 @@ async function runInteractive(baseConfig) {
         );
       } else if (choice === '2') {
         const accts = (await rl.question(ui.prompt('Pooled accounts (comma-separated, blank=single account)', currentPool))).trim();
-        ui.option(1, 'quota-aware', '(keeps using highest-quota account cleanly; best when max-active-browsers=1)');
+        ui.option(1, 'quota-aware', '(prefers idle accounts + highest 5h quota)');
         ui.option(2, 'round-robin', '(alternates accounts across turns)');
-        ui.option(3, 'manual', '(default account unless x-gemini-account header overrides)');
+        ui.option(3, 'manual', '(default account unless x-gemini-account header or <id>/<model> overrides)');
         const stratNum = (await rl.question(ui.prompt('Strategy [1/2/3]', '1'))).trim();
         const strategy = stratNum === '2' ? 'round-robin' : stratNum === '3' ? 'manual' : 'quota-aware';
         const maxStr = (
@@ -178,16 +251,42 @@ async function runInteractive(baseConfig) {
             console.log(`  ${ui.yellow('[!]')}  ${a.accountId}: ${err.message}`);
           }
         }
-        changed = true;
       } else if (choice === '4') {
-        const raw = (await rl.question(ui.prompt('Account ID to remove', ''))).trim();
-        if (!raw) continue;
-        const id = sanitizeAccountId(raw);
+        ui.section('Remove an account');
+        console.log(ui.dim('   "default" is the primary profile ID. Removing "default" clears its session/cookies only (port & settings stay).'));
+        console.log('');
+        summaries.forEach((a, idx) => {
+          const emailNote = a.email ? ` (${a.email})` : '';
+          ui.option(idx + 1, a.accountId, emailNote);
+        });
+        ui.option(0, 'Back', '(cancel removal)');
+
+        const rawPick = (await rl.question(ui.prompt('Choose account to remove', '0'))).trim();
+        if (!rawPick || rawPick === '0') continue;
+        let id = '';
+        const num = Number(rawPick);
+        if (Number.isInteger(num) && num >= 1 && num <= summaries.length) {
+          id = summaries[num - 1].accountId;
+        } else {
+          id = sanitizeAccountId(rawPick);
+        }
         if (id === 'default') {
-          const confirm = (await rl.question(ui.prompt('Confirm removing "default" account data? [y/N]', 'N'))).trim().toLowerCase();
+          const confirm = (
+            await rl.question(ui.prompt('Confirm clearing "default" primary session & cookies? [y/N]', 'N'))
+          ).trim().toLowerCase();
           if (!confirm.startsWith('y')) continue;
         }
         removeAccountData(baseConfig.configDir, id);
+        const remainingPool = String(process.env.GEMINI_WEB_ACCOUNTS || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => s && s !== id);
+        if (process.env.GEMINI_WEB_ACCOUNTS) {
+          const nextPoolVal = remainingPool.length > 0 ? remainingPool.join(',') : null;
+          writeEnvValues({ GEMINI_WEB_ACCOUNTS: nextPoolVal }, envFilePath());
+          if (nextPoolVal) process.env.GEMINI_WEB_ACCOUNTS = nextPoolVal;
+          else delete process.env.GEMINI_WEB_ACCOUNTS;
+        }
         changed = true;
         console.log(`  ${ui.green('[ok]')} Removed "${id}"`);
       }
@@ -220,6 +319,11 @@ Options:
 
   if (args.has('--interactive')) {
     await runInteractive(baseConfig);
+    return;
+  }
+
+  if (args.has('--menu-signin')) {
+    await runMenuSignIn(baseConfig);
     return;
   }
 

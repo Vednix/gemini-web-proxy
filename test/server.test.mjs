@@ -48,7 +48,7 @@ test('createProxyServer serves /health, /v1/models, chat SSE with reasoning_cont
           mediaUrls: ['https://lh3.googleusercontent.com/fake-img'],
         };
       }
-      if (model.id === 'gemini-4-neon-high' && !tool) {
+      if (model.id === 'gemini-4-neon' && model.thinkingKey === 'high' && !tool) {
         onDelta?.({ thinkingDelta: 'Plan: ', contentDelta: '' });
         onDelta?.({ thinkingDelta: 'answer.', contentDelta: '' });
       }
@@ -102,7 +102,7 @@ test('createProxyServer serves /health, /v1/models, chat SSE with reasoning_cont
     assert.equal(health.ok, true);
     assert.equal(health.service, 'gemini-web-proxy');
     assert.equal(health.email, undefined);
-    assert.equal(health.modelsCount, 7);
+    assert.equal(health.modelsCount, 3);
 
     const unauth = await fetch(`${baseUrl}/v1/models`);
     assert.equal(unauth.status, 401);
@@ -110,30 +110,46 @@ test('createProxyServer serves /health, /v1/models, chat SSE with reasoning_cont
     const accountsRes = await (await fetch(`${baseUrl}/v1/accounts`, {
       headers: { Authorization: 'Bearer test-key-123' },
     })).json();
-    assert.equal(accountsRes.data[0].email, 'alice@example.com');
+    assert.equal(accountsRes.data[0].email, 'al***@example.com');
 
     const quotaRes = await (await fetch(`${baseUrl}/v1/quota`, {
       headers: { Authorization: 'Bearer test-key-123' },
     })).json();
-    assert.equal(quotaRes.email, 'alice@example.com');
+    assert.equal(quotaRes.email, 'al***@example.com');
 
     const models = await (await fetch(`${baseUrl}/v1/models`, {
       headers: { Authorization: 'Bearer test-key-123' },
     })).json();
-    assert.equal(models.data.length, 7);
+    assert.equal(models.data.length, 3);
+    const neonModel = models.data.find((m) => m.id === 'gemini-4-neon');
+    assert.equal(neonModel.context_length, 500_000);
+    assert.equal(neonModel.max_output_tokens, 65_536);
+    assert.equal(neonModel.capabilities.reasoning, true);
+    assert.deepEqual(neonModel.supported_parameters, ['tools', 'tool_choice', 'reasoning_effort']);
 
-    // 2. Non-streaming chat completion (plain text + reasoning_content)
-    const nonStream = await (await fetch(`${baseUrl}/v1/chat/completions`, {
+    const imgModels = await (await fetch(`${baseUrl}/v1/images/models`, {
+      headers: { Authorization: 'Bearer test-key-123' },
+    })).json();
+    assert.equal(imgModels.generation.default, 'gemini-image');
+    assert.ok(imgModels.generation.data[0].controls.aspect_ratio.options.includes('16:9'));
+    assert.ok(imgModels.generation.data[0].aliases.includes('nano-banana'));
+    assert.equal(imgModels.edit.default, 'gemini-image');
+
+    // 2. Non-streaming chat completion (plain text + reasoning_content + served-model header)
+    const nonStreamRes = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         Authorization: 'Bearer test-key-123',
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'gemini-4-neon-high',
+        model: 'gemini-4-neon',
+        reasoning_effort: 'high',
         messages: [{ role: 'user', content: 'Say hi' }],
       }),
-    })).json();
+    });
+    assert.equal(nonStreamRes.headers.get('x-gemini-served-model'), '4 Neon High');
+    const nonStream = await nonStreamRes.json();
     assert.equal(nonStream.choices[0].message.content, 'Hello world');
     assert.equal(nonStream.choices[0].message.reasoning_content, 'Plan: answer.');
     assert.equal(nonStream.gemini_web.served_thinking_level, 2);

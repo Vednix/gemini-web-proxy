@@ -134,6 +134,8 @@ test('parseAccountModels maps 3.5 Flash-Lite if returned in otAQ7b while keeping
   ];
   const catalog = parseAccountModels(ot, []);
   const ids = catalog.models.filter((m) => m.unlocked).map((m) => m.id);
-  assert.ok(ids.includes('gemini-4-hydrogen-low'));
+  assert.ok(ids.includes('gemini-4-hydrogen'));
   assert.ok(ids.includes('gemini-3.5-flash-lite'));
+  const flashLite = catalog.models.find((m) => m.id === 'gemini-3.5-flash-lite');
+  assert.equal(flashLite.window, 105_000);
 });

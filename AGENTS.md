@@ -1,0 +1,140 @@
+# AGENTS.md — Engineering & Handoff Guide for AI Agents
+
+Comprehensive technical briefing for AI coding agents (**Claude Opus**, **Gemini**, **Codex**, etc.) and contributors picking up **`Vednix/gemini-web-proxy`**.
+
+---
+
+## 1. Mission & Core Architecture
+
+**`gemini-web-proxy`** turns an authenticated **Google Gemini Web** session (`https://gemini.google.com/app`) into a **zero-dependency Node.js (`>= 22`, pure ESM `.mjs`)** OpenAI-compatible HTTP proxy (`http://127.0.0.1:4458/v1`) and stdio MCP media server (`gemini-web-mcp`).
+
+> **Port Selection (`4458`)**: Chosen explicitly to avoid colliding with sister project [`Vednix/venice-web-proxy`](https://github.com/Vednix/venice-web-proxy) on port `3458`. Keep default port `4458`.
+
+### Why It Runs Headless Chromium (`BrowserEngine`) Instead of Legacy `StreamGenerate`
+1. Google's legacy `StreamGenerate` HTTP endpoint silently downgrades several Gemini 4 tiers (`4 Hydrogen Medium/High`, `4 Neon Low/Medium`) to **`3.5 Flash-Lite`**.
+2. Real Gemini 4 chat, thinking levels, and Imagen/Veo media generation travel over Google WebChannel `VER=8` (`https://geminiweb-pa.clients6.google.com/v1/processSession`), which enforces per-turn **WAA / BotGuard** (`f4`) attestation.
+3. `src/lib/browser-engine.mjs` maintains an isolated persistent Chromium process over Node's native WebSocket CDP (`src/lib/cdp.mjs`), hooks `XMLHttpRequest` / `fetch` on `RID=rpc` via `Runtime.addBinding('__geminiChunk')`, drives UI interactions cleanly, decodes binary Protobuf WebChannel frames (`src/lib/proto.mjs`), and parses model/quota discovery (`otAQ7b`, `jSf9Qc`) via `src/lib/http.mjs` (`node:https` with `MAX_HEADER_SIZE = 131072` because `gemini.google.com/app` response headers exceed Node/undici's 16 KB limit and throw `UND_ERR_HEADERS_OVERFLOW`).
+
+---
+
+## 2. Hard Non-Negotiable Invariants
+
+1. **Zero npm runtime dependencies**: `package.json` must remain dependency-free (`node_modules` stays empty). Only Node.js `>= 22` built-ins (`node:http`, `node:https`, `node:crypto`, `node:child_process`, global `WebSocket`, `node:test`).
+2. **100% stateless HTTP proxy**:
+   - `POST /v1/images/generations`, `POST /v1/images/edits`, and `POST /v1/videos/generations` return all media in memory (`b64_json` or `data:` URLs). Zero generated files are persisted in the proxy's data/install directory.
+   - Any temporary attachment/upload staging under `os.tmpdir()` (`stageMultimodalAttachments` in `src/lib/emulate.mjs`, `stageImageBuffer` in `src/lib/imagegen.mjs`) MUST always clean up in `try/catch` + `finally` on both success and failure.
+3. **Stateless `gemini-web-mcp` by default**:
+   - `src/mcp-media.mjs` + `src/lib/mcp.mjs` return MCP `image` content blocks (`type: 'image'`, base64 `data`, `mimeType`) in memory and **do NOT write files to disk** unless the caller explicitly passes `output_path`, `output_dir`, or sets `GEMINI_WEB_MCP_OUTPUT_DIR`.
+   - `src/mcp-media.mjs` owns `stdout` strictly for JSON-RPC 2.0; all diagnostics/logs go to `stderr`.
+4. **Email & Conversation Privacy**:
+   - `/v1/quota` and `/v1/accounts` mask Google account email addresses (`maskEmail()` -> `a***@example.com`) by default unless `GEMINI_WEB_EXPOSE_EMAIL=1`.
+   - `GEMINI_WEB_LOG_LEVEL` defaults to `standard` (timestamps, slugs, tool names, and lengths — no conversation text unless explicitly set to `full`).
+   - Never commit real emails, usernames, LAN IPs, cookies, `SNlM0e`, or tokens anywhere in the repository. Session/auth state stays in `<configDir>` (`%APPDATA%\gemini-web-proxy` / `~/.config/gemini-web-proxy`) at mode `0600`.
+5. **Installer Invariants (`install.ps1` & `install.sh`)**:
+   - `install.ps1` MUST stay strictly **7-bit ASCII** (Windows PowerShell 5.1 reads BOM-less UTF-8 as ANSI), safe under `irm | iex` (no `exit`, no `&&`, `||`, `??`, ternary `? :`, or `"$var:"`), launch detached background proxies via `Win32_Process.Create`, and reset console colors after running Node TUIs (`Invoke-ConsoleNode`).
+   - Note: `start-proxy.ps1` and `.version` inside `%LOCALAPPDATA%\gemini-web-proxy` are **generated at install time** by `install.ps1` (`Write-Launcher` / `Copy-Code`) and intentionally not tracked in git.
+   - `install.sh` MUST remain **LF-only** POSIX `#!/bin/sh` (`sh -n` clean), reading interactive answers from `/dev/tty`.
+6. **Code / Docs / Commits**: English everywhere in repository files, comments, logs, docs, and commits.
+
+---
+
+## 3. Repository Layout
+
+```text
+package.json                    Node >=22 ESM package metadata + bin entries (zero dependencies)
+install.ps1                     Windows 10/11 installer & interactive control panel (PowerShell 5.1+ safe, ASCII-only)
+install.sh                      Linux/macOS installer & menu (POSIX sh, LF-only, systemd/launchd, tigervnc/noVNC)
+packaging/                      Service templates (systemd / launchd)
+src/
+  proxy.mjs                     HTTP server CLI entrypoint (`--account`, `--accounts`, `--port`, `--host`, etc.)
+  login.mjs                     Google Sign-In CLI (DBSC-disabled Chrome, Linux Desktop / X11 / noVNC, `--refresh`)
+  accounts.mjs                  Account & RAM pool manager (`--interactive`, `--menu-signin`, `--add`, `--remove`, `--list`)
+  choose-models.mjs             Model visibility filter (`GEMINI_WEB_MODELS`, `fast`, `thinking`, canonical IDs)
+  set-system-prompt.mjs         System prompt & mode manager (`Prepend` / `Fallback` / `Override`)
+  log-settings.mjs              Log viewer, level setter (`standard`/`full`/`errors`/`off`), and log cleaner
+  sync.mjs                      OpenCode `opencode.json` + MCP registration & drift check
+  doctor.mjs                    Live health/quota/RAM diagnostics + privacy-redacted `--report-only`
+  preflight.mjs                 System & Gemini HTTPS reachability preflight check
+  browser.mjs                   Portable Chrome for Testing manager
+  mcp-media.mjs                 Stdio MCP media server entrypoint (`--codex-config`)
+  lib/
+    load-env.mjs                First import of every entrypoint: loads `<configDir>/env`
+    env.mjs                     Env file parser/writer + `0600` secret writers
+    config.mjs                  OS paths, port `4458`, defaults, `maskEmail()`, per-account path resolution
+    log.mjs                     Timestamped redacted stderr/file logger
+    http.mjs                    Allowlisted `node:https` client (`MAX_HEADER_SIZE = 131072`), cookie matching, `otAQ7b` / `jSf9Qc`
+    proto.mjs                   WebChannel Protobuf frame parser, incremental text delta & media URL extractor
+    models.mjs                  Canonical v2 model catalog (`gemini-4-auto`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`), `reasoning_effort` resolution, `/v1/models` & OpenCode config builders
+    model-filter.mjs            Model visibility & OpenCode `variants`/limits drift detection
+    cdp.mjs                     Zero-dep Chromium DevTools Protocol client over global `WebSocket`
+    portable-chrome.mjs         Portable Chrome downloader & launcher args
+    vnc-login.mjs               Headless Linux `Xtigervnc` + `noVNC` session helper (`127.0.0.1` only)
+    browser-signin.mjs          Interactive DBSC-safe sign-in (`--disable-features=DeviceBoundSessions,...`) & cookie sync
+    browser-engine.mjs          Persistent Chromium page controller (`processSession` hooks, synthetic paste, CDP `Network.loadNetworkResource` media download)
+    account-pool.mjs            Multi-account slot scheduler (idle preference when `maxActiveBrowsers > 1`, quota-aware, LRU hibernation)
+    usage-tracker.mjs           Per-account usage/token/quota ledger
+    sanitize.mjs                NUL byte scrubbing + multimodal token estimator
+    lenient-json.mjs            Structural lenient JSON envelope extractor
+    system-prompt.mjs           `GEMINI_WEB_SYSTEM_PROMPT(_<MODEL>)` + `GEMINI_WEB_SYSTEM_PROMPT_MODE` resolution
+    emulate.mjs                 Tool normalization (`function` + Codex `custom`), envelope prompting, extension-error retry, attachment staging
+    refusal.mjs                 Media policy / quota error classifier
+    blank-image.mjs             All-black / transparent PNG silent refusal detector
+    imagegen.mjs                `/v1/images/models` catalog (`generation` + `edit` controls), generation & edit orchestration
+    videogen.mjs                `/v1/videos/models` & Veo video orchestration
+    server.mjs                  OpenAI HTTP router, SSE keepalives/streaming, silent-downgrade warning & headers
+    mcp.mjs                     Pure JSON-RPC 2.0 MCP dispatcher (`list_image_models`, `list_media_capabilities`, `generate_image`, `edit_image`, `generate_video`)
+    tui.mjs                     ANSI menu widgets & exit code `3` (`BACK`)
+    report.mjs                  Redacted GitHub issue report generator
+docs/
+  MODELS.md                     Canonical IDs, measured context windows, silent downgrade rules, tier matrix
+  MEDIA.md                      Image/video API, `/v1/images/models` schema, stateless MCP details
+  PROTOCOL.md                   Reverse-engineered Gemini WebChannel & `otAQ7b`/`jSf9Qc` internals
+  REFERENCE.md                  CLIs, HTTP routes, environment variables
+  TROUBLESHOOTING.md            Operational debugging runbook
+scripts/
+  check-system-prompt.mjs       Live system prompt compliance probe across visible models
+test/
+  *.test.mjs                    Offline `node:test` unit suite
+  smoke.mjs                     Live integration check against running signed-in proxy
+```
+
+---
+
+## 4. Architecture & Protocol Pitfalls (Learned from Live Debugging)
+
+1. **Per-Account Request Serialization vs Multi-Account Concurrency**:
+   - Each Google account owns one Chromium instance driving one composer DOM tab via `BrowserEngine.enqueue()`. Concurrent requests targeting the **same account** serialize sequentially by design so simultaneous WebChannel RPC hooks (`this.activeTurn`) and composer DOM writes cannot corrupt each other.
+   - True parallel throughput comes from pooling **2+ Google accounts** (`GEMINI_WEB_ACCOUNTS=default,work` + `GEMINI_WEB_MAX_ACTIVE_BROWSERS=2`). `AccountPool.acquireSlot()` prefers idle accounts (`!s.engine?.activeTurn`) before falling back to highest remaining 5-hour quota.
+2. **Media Download `HTTP 403` Root Cause & Fix**:
+   - `window.fetch(url, { credentials: 'include' })` from `https://gemini.google.com/` fails CORS on `work.fife.usercontent.google.com`, and `session.json` only stores `.google.com` cookies while media URLs require `.googleusercontent.com` cookies + `Referer: https://gemini.google.com/`.
+   - `BrowserEngine.fetchMediaBase64()` now tries **CDP `Network.loadNetworkResource` + `IO.read`** first (runs inside Chromium's network stack with full cookies and no CORS restriction), and in Node HTTP fallback sends **all** live cookies from `Storage.getCookies()` + `Referer: https://gemini.google.com/`.
+3. **Codex / Agentic Client Failures & Server-Side Extension Collisions**:
+   - OpenAI Responses / Codex clients sometimes send tools flattened (`{ type: 'function', name, parameters }`) or `{ type: 'custom', name }` (`exec_command`, `apply_patch`), which previously caused `activeTools` to collapse to `[]`.
+   - `normalizeTools()` in `src/lib/emulate.mjs` normalizes nested `function`, flattened `function`, and `custom` tools uniformly.
+   - Without strict negative guidance, Gemini tries its own Google Workspace / Google Drive extensions and fails with `"I encountered an error doing what you asked. Could you try again?"` or `"Não tenho acesso direto ao sistema de arquivos local..."`. `buildToolInstructions()` explicitly forbids built-in Google extensions, `_insertPromptAndSend()` neutralizes bare `@Workspace` / `@Google Drive` tokens with `\u200B`, and `isGeminiServerExtensionError()` triggers automatic retry.
+4. **Silent Downgrade to `3.5 Flash-Lite` When 5-Hour Quota = `0`**:
+   - When an account's 5-hour window (`jSf9Qc` window `1`) hits `0`, Gemini Web accepts requests for `4 Neon` / `4 Hydrogen` but silently runs **`3.5 Flash-Lite`** (`model_number` / `servedModelLabel`).
+   - `server.mjs` surfaces `gemini_web.served_model`, emits `X-Gemini-Served-Model`, and logs a warning whenever a Gemini 4 request is silently served as Flash-Lite.
+5. **Large Prompts & System Prompt Framing**:
+   - Prompts `> 4000` chars use fast synthetic `ClipboardEvent('paste')` / `execCommand('insertText')` in `_insertPromptAndSend()`, avoiding 100s+ CDP `Input.insertText` loops (`420k` chars inserts in seconds).
+   - Gemini treats clean markdown (`### Active Session Rules & Instructions`) much more reliably than XML `<system_instructions>` tags (which it sometimes rejects or ignores as prompt injection).
+6. **Installer Re-Run Hang & Color Glitch Fixes (`install.ps1`)**:
+   - Never use `Start-Process -Wait` with hidden pipes when launching the background proxy (`Start-Proxy` uses `Win32_Process.Create`).
+   - Always call `Invoke-ConsoleNode` / console attribute reset after spawning Node interactive menus on Windows 11 PowerShell so colors don't turn grey on reload.
+
+---
+
+## 5. Open / Next-Agent Verification Checklist (For Claude Opus)
+
+All offline unit tests pass (`node --test test/*.test.mjs`). The following live items remain unverified and should be tackled by the next agent session:
+
+1. **Free-Tier `otAQ7b` & `jSf9Qc` Live Capture**:
+   - All live accounts tested so far were **Google AI Pro** (`tierCode: 2`, `2,400` 5h compute units / `48,384` weekly units). Sign into a **Free** Google account and capture exact `otAQ7b` model IDs/locks (`3.5 Flash-Lite`, `4 Hydrogen Low`, Image/Video lock flags) to verify `parseAccountModels` on real Free-tier data.
+2. **Live End-to-End `Veo` Video Generation (`POST /v1/videos/generations`)**:
+   - Video generation code (`src/lib/videogen.mjs` + `_selectMediaTool('video')`) is implemented, but was not run against live Gemini Web after the AI Pro 5-hour quota depleted to `0`. Verify live `.mp4` extraction in `_scrapeDomMediaUrls` / `proto.mjs` once quota resets and confirm `fetchMediaBase64()` downloads the MP4 cleanly.
+3. **Interactive Linux `install.sh` Smoke Check**:
+   - Verify the updated `3) Sign in` (`--menu-signin`), `4) Accounts` numbered deletion, and `0) Back` direct-return flow interactively on Linux (`systemd --user` + SSH/noVNC).
+4. **Optional Ecosystem Parity with `venice-web-proxy`**:
+   - Add `skills/gemini/` (optional Codex/Claude skill wrappers for CLI media calls) and `scripts/stress/` multi-turn tool stress runner if desired.
+5. **Physical macOS Check (`install.sh` + `launchd`)**:
+   - Marked untested in `README.md`; remains unverified on Apple Silicon / Intel hardware.

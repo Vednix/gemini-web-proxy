@@ -173,3 +173,29 @@ test('config & AccountPool support multi-account isolation, quota-aware selectio
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('AccountPool.acquireSlot prefers idle accounts when maxActiveBrowsers > 1', async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'gwp-pool-idle-'));
+  try {
+    const config = loadConfig({ GEMINI_WEB_CONFIG_DIR: tmpDir }, parseCliOverrides(['--accounts', 'alpha,beta', '--max-active-browsers', '2']));
+    for (const [id, rem] of [['alpha', 400], ['beta', 2100]]) {
+      const cfg = resolveAccountConfig(config, id);
+      writeSecretJson(cfg.sessionFile, { cookies: [{ name: '__Secure-1PSID', value: id, domain: '.google.com' }] });
+      writeSecretJson(cfg.modelsCacheFile, makeMockCatalog('Google AI Pro', rem, 2400));
+    }
+    const pool = new AccountPool(config, {
+      maxActiveBrowsers: 2,
+      engineFactory: () => ({ started: false, activeTurn: null, async close() {} }),
+    });
+    try {
+      // Simulate beta currently mid-turn; acquireSlot should pick idle alpha instead of queuing on beta
+      pool.getSlot('beta').engine.activeTurn = { id: 'busy' };
+      const picked = await pool.acquireSlot();
+      assert.equal(picked.slot.accountId, 'alpha');
+    } finally {
+      await pool.closeAll();
+    }
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

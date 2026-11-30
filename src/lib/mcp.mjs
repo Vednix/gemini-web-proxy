@@ -7,6 +7,14 @@ export const MCP_PROTOCOL_VERSION = '2024-11-05';
 
 export const MEDIA_TOOLS = [
   {
+    name: 'list_image_models',
+    description: 'List Gemini Web image generation and editing models, defaults, aliases, and supported controls.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
     name: 'list_media_capabilities',
     description: 'List unlocked Gemini Web image and video generation models and supported aspect ratios.',
     inputSchema: {
@@ -16,7 +24,8 @@ export const MEDIA_TOOLS = [
   },
   {
     name: 'generate_image',
-    description: 'Generate an image using Google Gemini Web and save it locally on this machine.',
+    description:
+      'Generate an image using Google Gemini Web. Returns the generated MCP image content block in memory (no file is written to disk unless output_path, output_dir, or GEMINI_WEB_MCP_OUTPUT_DIR is given).',
     inputSchema: {
       type: 'object',
       required: ['prompt'],
@@ -28,31 +37,34 @@ export const MEDIA_TOOLS = [
           description: 'Desired image aspect ratio',
         },
         size: { type: 'string', description: 'OpenAI size alias (e.g. 1024x1024, 1792x1024)' },
-        model: { type: 'string', description: 'Optional Gemini model slug' },
+        model: { type: 'string', description: 'Optional image alias (gemini-image, nano-banana) or Gemini chat model slug' },
         output_path: { type: 'string', description: 'Optional local file path to save the image' },
-        output_dir: { type: 'string', description: 'Optional local directory to save the image (default: generated-media)' },
+        output_dir: { type: 'string', description: 'Optional local directory to save the image (only saves when specified)' },
       },
     },
   },
   {
     name: 'edit_image',
-    description: 'Edit an existing image using Google Gemini Web and save the edited result locally.',
+    description:
+      'Edit an existing image using Google Gemini Web. Returns the edited MCP image content block in memory (saves to disk only when output_path, output_dir, or GEMINI_WEB_MCP_OUTPUT_DIR is given).',
     inputSchema: {
       type: 'object',
       required: ['prompt'],
       properties: {
         prompt: { type: 'string', description: 'Edit instruction prompt' },
+        image: { type: 'string', description: 'Local path to source image file (alias of image_path)' },
         image_path: { type: 'string', description: 'Local path to source image file' },
         image_base64: { type: 'string', description: 'Base64 or data URL of source image' },
         aspect_ratio: { type: 'string', enum: ['1:1', '16:9', '9:16', '4:3', '3:4'] },
         output_path: { type: 'string', description: 'Optional local file path to save the edited image' },
-        output_dir: { type: 'string', description: 'Optional local directory to save the edited image (default: generated-media)' },
+        output_dir: { type: 'string', description: 'Optional local directory to save the edited image (only saves when specified)' },
       },
     },
   },
   {
     name: 'generate_video',
-    description: 'Generate a video clip using Google Gemini Web (when unlocked on the active Google account) and save it locally.',
+    description:
+      'Generate a video clip using Google Gemini Web (when unlocked on the active Google account). Saves to disk only when output_path, output_dir, or GEMINI_WEB_MCP_OUTPUT_DIR is specified.',
     inputSchema: {
       type: 'object',
       required: ['prompt'],
@@ -61,7 +73,7 @@ export const MEDIA_TOOLS = [
         aspect_ratio: { type: 'string', enum: ['16:9', '9:16'], default: '16:9' },
         image_path: { type: 'string', description: 'Optional reference start-frame image path' },
         output_path: { type: 'string', description: 'Optional local file path to save the MP4 video' },
-        output_dir: { type: 'string', description: 'Optional local directory to save the video (default: generated-media)' },
+        output_dir: { type: 'string', description: 'Optional local directory to save the video (only saves when specified)' },
       },
     },
   },
@@ -181,6 +193,18 @@ export function createMcpDispatcher({ callProxy = proxyJsonRequest, config = {} 
     });
 
   async function handleToolCall(name, args = {}) {
+    if (name === 'list_image_models') {
+      const images = await proxyTarget('/v1/images/models', 'GET');
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(images, null, 2),
+          },
+        ],
+      };
+    }
+
     if (name === 'list_media_capabilities') {
       const [images, videos, quota] = await Promise.all([
         proxyTarget('/v1/images/models', 'GET'),
@@ -239,9 +263,10 @@ export function createMcpDispatcher({ callProxy = proxyJsonRequest, config = {} 
 
     if (name === 'edit_image') {
       let image = args.image_base64 || '';
-      if (!image && args.image_path) {
-        const buf = readFileSync(path.resolve(process.cwd(), args.image_path));
-        const ext = path.extname(args.image_path).toLowerCase();
+      const srcPath = args.image_path || args.image || '';
+      if (!image && srcPath) {
+        const buf = readFileSync(path.resolve(process.cwd(), srcPath));
+        const ext = path.extname(srcPath).toLowerCase();
         const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
         image = `data:${mime};base64,${buf.toString('base64')}`;
       }

@@ -185,3 +185,15 @@ export function resolveAccountConfig(baseConfig, accountId) {
     usageFile: scoped.usageFile,
   };
 }
+
+export function maskEmail(raw, env = process.env) {
+  const str = String(raw || '').trim();
+  if (!str) return null;
+  if (env?.GEMINI_WEB_EXPOSE_EMAIL === '1') return str;
+  const at = str.indexOf('@');
+  if (at <= 0) return '***';
+  const local = str.slice(0, at);
+  const domain = str.slice(at + 1);
+  const prefix = local.length > 3 ? local.slice(0, 2) : local.slice(0, 1);
+  return `${prefix}***@${domain}`;
+}

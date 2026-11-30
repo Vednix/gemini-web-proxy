@@ -20,6 +20,7 @@ export const KNOWN_MODELS_FALLBACK = [
     supportsThinking: false,
     defaultThinkingCode: null,
     contextWindow: 1_000_000,
+    window: 128_000,
     outputLimit: 65_536,
   },
   {
@@ -31,6 +32,7 @@ export const KNOWN_MODELS_FALLBACK = [
     supportsThinking: true,
     defaultThinkingCode: 4,
     contextWindow: 1_000_000,
+    window: 500_000,
     outputLimit: 65_536,
   },
   {
@@ -42,6 +44,7 @@ export const KNOWN_MODELS_FALLBACK = [
     supportsThinking: true,
     defaultThinkingCode: 4,
     contextWindow: 1_000_000,
+    window: 500_000,
     outputLimit: 65_536,
   },
   {
@@ -53,6 +56,7 @@ export const KNOWN_MODELS_FALLBACK = [
     supportsThinking: true,
     defaultThinkingCode: 4,
     contextWindow: 1_000_000,
+    window: 500_000,
     outputLimit: 65_536,
   },
   {
@@ -63,7 +67,8 @@ export const KNOWN_MODELS_FALLBACK = [
     aliases: ['3.5-flash-lite', 'flash-lite'],
     supportsThinking: false,
     defaultThinkingCode: null,
-    contextWindow: 32_768,
+    contextWindow: 128_000,
+    window: 105_000,
     outputLimit: 8_192,
   },
 ];
@@ -371,20 +376,23 @@ export function parseAccountModels(otAQ7b, jSf9Qc = null) {
       known?.supportsThinking === false ||
       /auto|flash-lite/i.test(base.label);
     if (isSingleMode) {
+      const isFlashLite = /flash-lite/i.test(base.label);
       models.push({
         id: base.slugBase,
         name: `Gemini ${base.label}`,
         family: base.label,
         modelId: base.modelId,
         modelNumber: base.modelNumber,
+        thinkingLevels: [],
         thinkingCode: null,
         thinkingLabel: null,
         thinkingKey: null,
         unlocked,
         contextWindow: known?.contextWindow || 1_000_000,
+        window: known?.window || 128_000,
         outputLimit: known?.outputLimit || 65_536,
         capabilities: {
-          reasoning: true,
+          reasoning: !isFlashLite,
           vision: true,
           pdf: true,
           tools: true,
@@ -401,47 +409,55 @@ export function parseAccountModels(otAQ7b, jSf9Qc = null) {
     const supportedCodes = detectedCodes?.size
       ? [1, 4, 2].filter((c) => detectedCodes.has(c))
       : [1, 4, 2];
-
-    for (const code of supportedCodes) {
-      const key = THINKING_CODE_TO_KEY[code];
-      const info = THINKING_LEVELS[key];
-      const id = `${base.slugBase}-${info.slug}`;
-      const familyDisplay = base.label.replace(/^4\s+/i, '');
-      const displayName = `Gemini 4 ${familyDisplay} (${info.label})`;
-
-      models.push({
-        id,
-        name: displayName,
-        family: base.label,
-        modelId: base.modelId,
-        modelNumber: base.modelNumber,
-        thinkingCode: info.code,
-        thinkingLabel: info.label,
-        thinkingKey: key,
-        unlocked,
-        contextWindow: known?.contextWindow || 1_000_000,
-        outputLimit: known?.outputLimit || 65_536,
-        capabilities: {
-          reasoning: true,
-          vision: true,
-          pdf: true,
-          tools: true,
-          imageGen: tools.image.enabled,
-          videoGen: tools.video.enabled,
-          musicGen: tools.music.enabled,
-        },
-        aliases: [
-          id,
-          `${base.label.toLowerCase()} ${info.slug}`,
-          `${familyDisplay.toLowerCase()}-${info.slug}`,
-          `${familyDisplay.toLowerCase()} ${info.slug}`,
-        ],
-      });
+    const thinkingLevels = supportedCodes.map((c) => THINKING_CODE_TO_KEY[c]).filter(Boolean);
+    const defaultKey = thinkingLevels.includes('medium') ? 'medium' : thinkingLevels[0] || 'medium';
+    const defaultInfo = THINKING_LEVELS[defaultKey];
+    const familyDisplay = base.label.replace(/^4\s+/i, '');
+    const familyLower = familyDisplay.toLowerCase();
+    const aliasSet = new Set([
+      base.slugBase,
+      base.modelId,
+      familyLower,
+      `4-${familyLower}`,
+      ...(base.aliases || []),
+    ]);
+    for (const lvl of thinkingLevels) {
+      aliasSet.add(`${base.slugBase}-${lvl}`);
+      aliasSet.add(`${familyLower}-${lvl}`);
+      aliasSet.add(`4-${familyLower}-${lvl}`);
+      aliasSet.add(`${base.label.toLowerCase()} ${lvl}`);
+      aliasSet.add(`${familyLower} ${lvl}`);
     }
+
+    models.push({
+      id: base.slugBase,
+      name: `Gemini 4 ${familyDisplay}`,
+      family: base.label,
+      modelId: base.modelId,
+      modelNumber: base.modelNumber,
+      thinkingLevels,
+      thinkingCode: defaultInfo.code,
+      thinkingLabel: defaultInfo.label,
+      thinkingKey: defaultKey,
+      unlocked,
+      contextWindow: known?.contextWindow || 1_000_000,
+      window: known?.window || 500_000,
+      outputLimit: known?.outputLimit || 65_536,
+      capabilities: {
+        reasoning: true,
+        vision: true,
+        pdf: true,
+        tools: true,
+        imageGen: tools.image.enabled,
+        videoGen: tools.video.enabled,
+        musicGen: tools.music.enabled,
+      },
+      aliases: [...aliasSet],
+    });
   }
 
   return {
-    version: 1,
+    version: 2,
     updatedAt: new Date().toISOString(),
     tier,
     policyName: policy.policyName,
@@ -451,45 +467,124 @@ export function parseAccountModels(otAQ7b, jSf9Qc = null) {
   };
 }
 
+export function normalizeCatalogModels(catalog) {
+  if (!catalog || !Array.isArray(catalog.models)) return catalog;
+  const hasSplit = catalog.models.some((m) => /-(low|medium|high)$/i.test(String(m.id || '')));
+  if (catalog.version === 2 && !hasSplit) return catalog;
+
+  const grouped = new Map();
+  for (const m of catalog.models) {
+    const baseId = String(m.id || '').replace(/-(low|medium|high)$/i, '');
+    const key = m.modelId || baseId;
+    if (!grouped.has(key)) {
+      grouped.set(key, { baseId, entries: [] });
+    }
+    grouped.get(key).entries.push(m);
+  }
+
+  const normalized = [];
+  for (const { baseId, entries } of grouped.values()) {
+    const first = entries[0];
+    const hasMulti = entries.length > 1 || (first.thinkingLevels && first.thinkingLevels.length > 0) || Boolean(first.thinkingKey);
+    const levelsSet = new Set();
+    for (const e of entries) {
+      if (Array.isArray(e.thinkingLevels)) e.thinkingLevels.forEach((l) => levelsSet.add(l));
+      if (e.thinkingKey) levelsSet.add(e.thinkingKey);
+    }
+    const thinkingLevels = hasMulti
+      ? ['low', 'medium', 'high'].filter((l) => levelsSet.has(l))
+      : [];
+    const defaultKey = thinkingLevels.includes('medium') ? 'medium' : thinkingLevels[0] || null;
+    const defaultInfo = defaultKey ? THINKING_LEVELS[defaultKey] : null;
+    const aliasSet = new Set([baseId]);
+    for (const e of entries) {
+      aliasSet.add(e.id);
+      (e.aliases || []).forEach((a) => aliasSet.add(a));
+    }
+    const known = KNOWN_MODELS_FALLBACK.find(
+      (k) => k.slugBase === baseId || k.modelId === first.modelId || k.modelNumber === first.modelNumber,
+    );
+    normalized.push({
+      ...first,
+      id: baseId,
+      name: String(first.name || baseId).replace(/\s+\((Low|Medium|High)\)$/i, ''),
+      contextWindow: known?.contextWindow || first.contextWindow || 1_000_000,
+      window: first.window || known?.window || 500_000,
+      outputLimit: known?.outputLimit || first.outputLimit || 65_536,
+      thinkingLevels,
+      thinkingKey: defaultKey,
+      thinkingLabel: defaultInfo?.label || null,
+      thinkingCode: defaultInfo?.code || null,
+      unlocked: entries.some((e) => e.unlocked !== false),
+      aliases: [...aliasSet],
+    });
+  }
+
+  return {
+    ...catalog,
+    version: 2,
+    models: normalized,
+  };
+}
+
 export function normalizeReasoningEffort(effort) {
+  if (typeof effort === 'number' && Number.isFinite(effort)) {
+    if (effort <= 2048) return 'low';
+    if (effort <= 12000) return 'medium';
+    return 'high';
+  }
   const e = String(effort || '').trim().toLowerCase();
   if (!e) return null;
-  if (e === 'minimal' || e === 'low') return 'low';
-  if (e === 'medium' || e === 'med') return 'medium';
-  if (e === 'high' || e === 'max' || e === 'xhigh') return 'high';
+  if (e === 'minimal' || e === 'low' || e === '1') return 'low';
+  if (e === 'medium' || e === 'med' || e === '4') return 'medium';
+  if (e === 'high' || e === 'max' || e === 'xhigh' || e === '2') return 'high';
   return null;
 }
 
-export function resolveModelRequest(catalog, requestedModel, body = {}) {
+function resolveWithEffort(model, targetEffort) {
+  if (!model) return null;
+  const levels = Array.isArray(model.thinkingLevels) ? model.thinkingLevels : [];
+  if (levels.length === 0) return model;
+  const effKey =
+    (targetEffort && levels.includes(targetEffort) ? targetEffort : null) ||
+    (model.thinkingKey && levels.includes(model.thinkingKey) ? model.thinkingKey : null) ||
+    (levels.includes('medium') ? 'medium' : levels[0]);
+  const info = THINKING_LEVELS[effKey];
+  if (!info) return model;
+  return {
+    ...model,
+    thinkingKey: effKey,
+    thinkingLabel: info.label,
+    thinkingCode: info.code,
+  };
+}
+
+export function resolveModelRequest(rawCatalog, requestedModel, body = {}) {
+  const catalog = normalizeCatalogModels(rawCatalog);
   const allModels = catalog?.models || [];
   const unlockedModels = allModels.filter((m) => m.unlocked !== false);
   const pool = unlockedModels.length > 0 ? unlockedModels : allModels;
 
   const query = String(requestedModel || '').trim().toLowerCase();
-  const requestedEffort =
+  const cleanQuery = query.includes('/') ? query.split('/').pop() : query;
+  const suffixEffort = /(?:-| )(low|medium|high)$/i.exec(cleanQuery)?.[1]?.toLowerCase() || null;
+  const bodyEffort =
     normalizeReasoningEffort(body.reasoning_effort) ||
-    normalizeReasoningEffort(body.reasoning?.effort);
+    normalizeReasoningEffort(body.reasoningEffort) ||
+    normalizeReasoningEffort(body.reasoning?.effort) ||
+    normalizeReasoningEffort(body.thinking_level) ||
+    normalizeReasoningEffort(body.thinking?.level) ||
+    normalizeReasoningEffort(body.thinking?.budget_tokens);
+  const targetEffort = bodyEffort || suffixEffort;
 
-  const pickByEffort = (candidates, fallbackDefault = 'medium') => {
-    const targetKey = requestedEffort || fallbackDefault;
-    return (
-      candidates.find((m) => m.thinkingKey === targetKey) ||
-      candidates.find((m) => m.thinkingKey === 'medium') ||
-      candidates[0] ||
-      null
-    );
-  };
-
-  if (!query) {
-    return (
-      pool.find((m) => m.id === 'gemini-4-hydrogen-medium') ||
+  if (!cleanQuery) {
+    const def =
+      pool.find((m) => m.id === 'gemini-4-hydrogen') ||
       pool.find((m) => m.id === 'gemini-4-auto') ||
       pool[0] ||
-      null
-    );
+      null;
+    return resolveWithEffort(def, targetEffort);
   }
-
-  const cleanQuery = query.includes('/') ? query.split('/').pop() : query;
 
   const exact = pool.find(
     (m) =>
@@ -497,19 +592,13 @@ export function resolveModelRequest(catalog, requestedModel, body = {}) {
       m.aliases?.some((a) => a.toLowerCase() === cleanQuery),
   );
   if (exact) {
-    if (requestedEffort && exact.thinkingKey && exact.thinkingKey !== requestedEffort) {
-      const sibling = pool.find(
-        (m) => m.modelId === exact.modelId && m.thinkingKey === requestedEffort,
-      );
-      if (sibling) return sibling;
-    }
-    return exact;
+    return resolveWithEffort(exact, targetEffort);
   }
 
   const familyMatches = pool.filter(
     (m) =>
       m.modelId.toLowerCase() === cleanQuery ||
-      m.id.startsWith(`${cleanQuery}-`) ||
+      cleanQuery.startsWith(`${m.id.toLowerCase()}-`) ||
       cleanQuery === m.family.toLowerCase().replace(/\s+/g, '-') ||
       cleanQuery === m.family.toLowerCase() ||
       (cleanQuery.includes('neon') && /neon/i.test(m.family)) ||
@@ -517,16 +606,7 @@ export function resolveModelRequest(catalog, requestedModel, body = {}) {
       (cleanQuery.includes('carbon') && /carbon/i.test(m.family)),
   );
   if (familyMatches.length > 0) {
-    if (cleanQuery.endsWith('-low') || cleanQuery.includes(' low')) {
-      return familyMatches.find((m) => m.thinkingKey === 'low') || pickByEffort(familyMatches);
-    }
-    if (cleanQuery.endsWith('-high') || cleanQuery.includes(' high')) {
-      return familyMatches.find((m) => m.thinkingKey === 'high') || pickByEffort(familyMatches);
-    }
-    if (cleanQuery.endsWith('-medium') || cleanQuery.includes(' medium')) {
-      return familyMatches.find((m) => m.thinkingKey === 'medium') || pickByEffort(familyMatches);
-    }
-    return pickByEffort(familyMatches);
+    return resolveWithEffort(familyMatches[0], targetEffort);
   }
 
   const lockedMatch = allModels.find(
@@ -544,19 +624,20 @@ export function resolveModelRequest(catalog, requestedModel, body = {}) {
     throw err;
   }
 
-  return (
-    pool.find((m) => m.id === 'gemini-4-hydrogen-medium') ||
+  const fallback =
+    pool.find((m) => m.id === 'gemini-4-hydrogen') ||
     pool.find((m) => m.id === 'gemini-4-auto') ||
     pool[0] ||
-    null
-  );
+    null;
+  return resolveWithEffort(fallback, targetEffort);
 }
 
 export function openCodeModel(model) {
-  return {
+  const out = {
     name: model.name,
+    attachment: true,
     limit: {
-      context: model.contextWindow || 1_000_000,
+      context: model.window || model.contextWindow || 500_000,
       output: model.outputLimit || 65_536,
     },
     modalities: {
@@ -566,20 +647,47 @@ export function openCodeModel(model) {
     reasoning: model.capabilities?.reasoning !== false,
     tool_call: model.capabilities?.tools !== false,
   };
+  if (Array.isArray(model.thinkingLevels) && model.thinkingLevels.length > 0) {
+    out.variants = Object.fromEntries(model.thinkingLevels.map((k) => [k, { reasoningEffort: k }]));
+  }
+  return out;
 }
 
-export function toOpenAIModelObject(model) {
+export function toOpenAIModelObject(model, providerID = 'gemini-web') {
+  const hasThinking = Array.isArray(model.thinkingLevels) && model.thinkingLevels.length > 0;
+  const reasoning = model.capabilities?.reasoning !== false;
+  const vision = model.capabilities?.vision !== false;
+  const documents = model.capabilities?.pdf !== false;
+  const tools = model.capabilities?.tools !== false;
   return {
     id: model.id,
     object: 'model',
     created: 1764000000,
-    owned_by: 'google-gemini-web',
+    owned_by: providerID || 'gemini-web',
+    name: model.name,
+    context_length: model.window || model.contextWindow || 500_000,
+    max_output_tokens: model.outputLimit || 65_536,
+    capabilities: {
+      tools,
+      reasoning,
+      vision,
+      documents,
+    },
+    architecture: {
+      input_modalities: ['text', ...(vision ? ['image'] : []), ...(documents ? ['file'] : [])],
+      output_modalities: ['text'],
+    },
+    supported_parameters: [...(tools ? ['tools', 'tool_choice'] : []), ...(hasThinking ? ['reasoning_effort'] : [])],
     gemini_web: {
       model_id: model.modelId,
       model_number: model.modelNumber,
       family: model.family,
+      catalogue_context_length: model.contextWindow || 1_000_000,
+      supported_reasoning_efforts: model.thinkingLevels || [],
+      default_reasoning_effort: model.thinkingKey || null,
       thinking_level: model.thinkingLabel,
       thinking_code: model.thinkingCode,
+      unlocked: model.unlocked !== false,
       capabilities: model.capabilities,
     },
   };

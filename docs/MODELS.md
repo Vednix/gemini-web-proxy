@@ -1,117 +1,72 @@
-# Models, Subscription Tiers & Quotas
+# Models
 
-`gemini-web-proxy` discovers models, thinking levels, media tools, and live compute quotas dynamically from your signed-in Google account via `batchexecute` RPCs **`otAQ7b`** and **`jSf9Qc`**.
+What each **Google Gemini Web** model really does through `gemini-web-proxy`, measured live in November 2026 against real web sessions (`processSession` WebChannel). See [README.md](../README.md) for setup and [PROTOCOL.md](PROTOCOL.md) for wire details.
 
----
+## Canonical Model IDs & Thinking Levels
 
-## Primary Focus: Gemini 4 Family
+Instead of exposing separate OpenAI model IDs per thinking depth (`-low`, `-medium`, `-high`), `gemini-web-proxy` exposes **one canonical ID per model family**. Control reasoning depth with standard `reasoning_effort` (`low` | `medium` | `high`), OpenCode model `variants`, or legacy `-low`/`-medium`/`-high` aliases (still accepted on requests for backwards compatibility).
 
-While `models.mjs` also recognizes smaller legacy/fallback entries such as `3.5 Flash-Lite` (`cf41b0e0dd7d53e5`, `gemini-3.5-flash-lite`) if surfaced by `otAQ7b` on Free accounts, **Gemini 4** is the primary supported family:
+| Family | Canonical Model ID | Default `reasoning_effort` | Supported `reasoning_effort` | Tier Required |
+| --- | --- | --- | --- | --- |
+| **Auto** | `gemini-4-auto` | _(fixed)_ | `—` | Free / Plus / Pro / Ultra |
+| **Gemini 4 Hydrogen** | `gemini-4-hydrogen` | `medium` | `low`, `medium`, `high` | Plus / Pro / Ultra _(low on Free, unverified)_ |
+| **Gemini 4 Neon** | `gemini-4-neon` | `medium` | `low`, `medium`, `high` | Plus / Pro / Ultra |
+| **Gemini 4 Carbon** | `gemini-4-carbon` | `medium` | `low`, `medium`, `high` | **Google AI Ultra** _(403 on Pro)_ |
+| **Gemini 3.5 Flash-Lite** | `gemini-3.5-flash-lite` | _(fixed)_ | `—` | Fallback / when listed by `otAQ7b` |
 
-| Model ID (OpenAI / OpenCode) | Internal Family | Model # | Thinking Level | Code | Notes |
-| --- | --- | --- | --- | --- | --- |
-| `gemini-4-auto` | Auto | `6` | Adaptive | — | Default fast adaptive routing |
-| `gemini-4-hydrogen-low` | 4 Hydrogen | `1` | Low | `1` | Fast & efficient |
-| `gemini-4-hydrogen-medium` | 4 Hydrogen | `1` | Medium | `4` | Balanced everyday depth |
-| `gemini-4-hydrogen-high` | 4 Hydrogen | `1` | High | `2` | Extra thorough reasoning |
-| `gemini-4-neon-low` | 4 Neon | `3` | Low | `1` | Deeper capability, light thinking |
-| `gemini-4-neon-medium` | 4 Neon | `3` | Medium | `4` | Deeper capability, balanced thinking |
-| `gemini-4-neon-high` | 4 Neon | `3` | High | `2` | Maximum Pro reasoning (`reasoning_content` streamed live) |
-| `gemini-4-carbon-low` | 4 Carbon | `8` | Low | `1` | Ultra tier only (locked on Free/Pro -> HTTP 403) |
-| `gemini-4-carbon-medium` | 4 Carbon | `8` | Medium | `4` | Ultra tier only |
-| `gemini-4-carbon-high` | 4 Carbon | `8` | High | `2` | Ultra tier only |
-
-You can also pass a base family alias (e.g. `gemini-4-neon`) alongside OpenAI `reasoning_effort` (`"minimal" | "low" | "medium" | "high"`) and the proxy resolves the corresponding thinking variant automatically.
-
-Models marked locked for your subscription tier in `otAQ7b[24]` (for example `4 Carbon` on Google AI Pro accounts) are hidden from `GET /v1/models` and return HTTP `403 permission_error` if explicitly requested.
+> **Accepted Reasoning Aliases on Requests**: `reasoning_effort`, `reasoningEffort`, `reasoning.effort`, `thinking_level`, `thinking.level`, `thinking.budget_tokens` (`<=2048` -> `low`, `<=12000` -> `medium`, `>12000` -> `high`), plus `-low` / `-medium` / `-high` ID suffixes (e.g. `gemini-4-neon-high`).
 
 ---
 
-## Account Tier Comparison & Compute Limits
+## Context Windows, Output Limits & Capabilities
 
-Google Gemini Web does **not** enforce simple flat message counts per day. Instead, it uses **dynamic compute-unit metering** reported live by RPC **`jSf9Qc`** across **two simultaneous rolling windows**:
+Every chat model unlocked on your account supports **text**, **images** (`image_url`), **PDF / document uploads** (`file` / `input_file`), and **tool calls** (`tools` via strict JSON envelope emulation). `GET /v1/models` returns these real capabilities (`capabilities`, `architecture`, `supported_parameters`, `context_length`, `max_output_tokens`).
 
-1. **5-Hour Rolling Window** (`windowCode = 1`) — refills continuously / on rolling 5-hour resets.
-2. **7-Day Weekly Cap** (`windowCode = 2`) — overall weekly ceiling.
+| Model ID | Catalogue Context | Advertised Safe Window (`context_length`) | Max Output (`max_output_tokens`) | Reasoning | Vision & PDF | Tools | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `gemini-4-hydrogen` | `1,000,000` | **`500,000`** | `65,536` | Yes (`low`/`medium`/`high`) | Yes | Yes | Fast general & coding workhorse |
+| `gemini-4-neon` | `1,000,000` | **`500,000`** | `65,536` | Yes (`low`/`medium`/`high`) | Yes | Yes | Strongest reasoning model on AI Pro |
+| `gemini-4-carbon` | `1,000,000` | **`500,000`** | `65,536` | Yes (`low`/`medium`/`high`) | Yes | Yes | Requires Google AI Ultra (`403` if locked) |
+| `gemini-4-auto` | `1,000,000` | **`128,000`** | `65,536` | Yes (auto) | Yes | Yes | Google-side dynamic router |
+| `gemini-3.5-flash-lite` | `128,000` | **`105,000`** _(live verified)_ | `8,192` | No | Yes | Yes | Fast fallback; zero compaction up to `420,000` chars (`~105k` tokens) |
 
-Complex prompts, large PDFs, extended `Neon High` thinking, image generation, and especially **video generation** consume compute units much faster than short text turns.
+### Why Gemini 4 Advertises `500,000` (`window`) Instead of `1,000,000`
+OpenCode, Codex, and similar coding harnesses trigger client-side conversation compaction near `context_length - max_output_tokens`. Advertising a `500,000`-token working window keeps headroom for Chromium DOM paste/WebChannel serialization, system prompt framing, and large multi-file tool results before hitting slow composer insertion or server limits.
 
-| Account Tier | Context Window | Unlocked Gemini 4 Models | 5-Hour Compute Window | 7-Day Compute Cap | Image / Video Generation |
-| --- | --- | --- | --- | --- | --- |
-| **Free / Standard** | ~32K tokens (app default) | `Auto`, `4 Hydrogen` (plus fallback `3.5 Flash-Lite`) | 1× baseline (~600 units est.) | Lower weekly ceiling | Limited image generation; Veo video restricted or unavailable |
-| **Google AI Plus** | Expanded | `Auto`, `4 Hydrogen`, entry Pro features | Higher than Free | Medium weekly cap | Higher image quota; partial media tools depending on region/rollout |
-| **Google AI Pro** _(verified live)_ | **1,000,000 tokens** | `Auto`, `4 Hydrogen` (`Low/Med/High`), `4 Neon` (`Low/Med/High`) | **2,400 units / 5h** (~4× Free, observed live in `jSf9Qc`) | **48,384 units / 7d** (observed live in `jSf9Qc`) | Full Image (`1:1`, `16:9`, `9:16`, `4:3`, `3:4`), Video/Veo (`16:9`, `9:16`), Music, plus ~1,000 monthly Google Flow credits |
-| **Google AI Ultra** | **1,000,000 tokens** | Everything in Pro + **`4 Carbon` (`Low/Med/High`)** | **5× to 20× Pro** | Substantially higher | Priority image + heavy Veo video production + 10,000–25,000+ Flow credits/month |
-
-> Note: Google treats compute weights and tier multipliers as dynamic and may adjust them based on server load or regional policies.
-
----
-
-## Inspecting Your Live Quota
-
-Query your exact remaining units, percentage left, and next reset timestamp at any time:
-
-```bash
-curl http://127.0.0.1:4458/v1/quota
-```
-
-Example response from a verified Google AI Pro account:
-
-```json
-{
-  "tier": "Google AI Pro",
-  "updatedAt": "2026-11-29T20:43:32.000Z",
-  "quota": {
-    "tierCode": 2,
-    "fiveHour": {
-      "windowCode": 1,
-      "remaining": 1928,
-      "total": 2400,
-      "usedFraction": 0.2,
-      "remainingPercent": 80.3,
-      "resetAt": "2026-11-29T21:14:24.000Z"
-    },
-    "weekly": {
-      "windowCode": 2,
-      "remaining": 47473,
-      "total": 48384,
-      "usedFraction": 0.01881151,
-      "remainingPercent": 98.1,
-      "resetAt": "2026-12-06T01:14:24.000Z"
-    }
-  },
-  "tools": {
-    "image": true,
-    "video": true,
-    "music": true
-  }
-}
-```
-
-You can also view this inside `node src/doctor.mjs`, `node src/accounts.mjs --list`, or the `list_media_capabilities` MCP tool.
+- **Empirical `3.5 Flash-Lite` Needle-in-Haystack Measurement (2026-11-30)**: Prompts tested live at `60,000` chars (~15k tokens), `240,000` chars (~60k tokens), and `420,000` chars (~105k tokens) accurately recalled exact start, middle, and end markers (`K_START_777`, `K_MID_888`, `K_END_999`) with zero silent truncation. Large prompts (`> 4,000` chars) use fast DOM paste in `BrowserEngine`.
 
 ---
 
-## Usage Tracking & Rate-Limit Headers (`GET /v1/usage`, `GET /v1/accounts`)
+## Silent Quota Downgrade Behavior
 
-Every completed chat, tool-call, image, video, and refusal turn updates an account-scoped persistent ledger (`usage.json`):
+Google AI Pro accounts carry rolling quotas (`jSf9Qc` windows: **5-hour (`2,400` compute units)** and **7-day (`48,384` compute units)**).
 
-```bash
-curl http://127.0.0.1:4458/v1/usage
-```
+When an account's **5-hour quota reaches `0`**, Gemini Web continues answering chat requests without returning HTTP `429`, but **silently routes requests (`gemini-4-hydrogen` / `gemini-4-neon`) to `3.5 Flash-Lite`**.
 
-Tracked counters per account and per model include:
-- `requests`, `chatRequests`, `toolCallRequests`, `imageRequests`, `videoRequests`
-- `errors`, `policyRefusals`, `quotaErrors`
-- `promptTokens`, `completionTokens`, `reasoningTokens`
-- `observedComputeUnitsUsed` (delta between consecutive live `jSf9Qc` quota snapshots)
+How the proxy exposes this:
+- Response body (`gemini_web.served_model`) and response header **`X-Gemini-Served-Model`** report the actual model served by WebChannel (`servedModelLabel`).
+- Rate-limit headers (`X-RateLimit-Remaining-Requests`, `X-Gemini-Weekly-Remaining`) reflect the current quota snapshot.
+- Proxy logs emit a warning (`Gemini silently downgraded gemini-4-neon -> "3.5 Flash-Lite" ...`) whenever a Gemini 4 request is served as Flash-Lite.
+- **Avoid downtime**: Pool two or more Google accounts (`GEMINI_WEB_ACCOUNTS=default,work`) so `quota-aware` routing automatically shifts to an account with remaining 5h quota and runs concurrent turns when `GEMINI_WEB_MAX_ACTIVE_BROWSERS >= 2`.
 
-In addition, every `/v1/chat/completions`, `/v1/images/*`, and `/v1/videos/*` HTTP response attaches live headers for downstream UIs/clients:
+---
 
-| Header | Example | Meaning |
-| --- | --- | --- |
-| `x-gemini-account` | `default` / `work` | Account that served the request |
-| `x-gemini-tier` | `Google AI Pro` | Account subscription tier |
-| `x-ratelimit-limit` | `2400` | 5-hour rolling compute unit total |
-| `x-ratelimit-remaining` | `2135` | Remaining 5-hour compute units |
-| `x-ratelimit-reset` | `1796004864` | Unix epoch seconds when the 5-hour window resets |
+## System Prompts (`prepend` / `fallback` / `override`)
+
+Configure proxy-level system prompts via menu option `7) Set a system prompt` (`src/set-system-prompt.mjs`) or `<configDir>/env`:
+- **`prepend`** _(default)_: Places `GEMINI_WEB_SYSTEM_PROMPT(_<MODEL>)` **before** the client's system prompt and tool instructions — preserves OpenCode/Codex/Traycer tool reliability while still enforcing custom rules.
+- **`fallback`**: Applies the proxy prompt **only** when the client request includes no `system` / `developer` messages.
+- **`override`**: Replaces client `system` / `developer` messages with the proxy prompt (tool JSON protocol instructions still stay active when `tools` are provided).
+
+The proxy serializes system sections under `### Active Session Rules & Instructions` rather than XML tags like `<system_instructions>`, which Gemini Web models occasionally ignore or reject.
+
+---
+
+## Media Models (`GET /v1/images/models` & `GET /v1/videos/models`)
+
+| Capability | Canonical Model ID | Accepted Aliases | Controls / Aspect Ratios | Tier Status |
+| --- | --- | --- | --- | --- |
+| **Image Generation & Editing** | `gemini-image` | `nano-banana`, `nano-banana-2`, `nano-banana-pro`, `imagen-3`, `gpt-image-1`, `dall-e-3` | `1:1`, `9:16`, `3:4`, `4:3`, `16:9`; `response_format`: `b64_json` / `url`; stateless in-memory | Verified live on Google AI Pro |
+| **Video Generation (Veo)** | `gemini-video` | `veo`, `veo-2`, `veo-3` | `16:9`, `9:16`; optional reference start-frame `image` | Implemented; live Veo end-to-end run pending post-quota verification |
+
+> **Free-Tier Verification Note**: Live captures so far come from **Google AI Pro** accounts (`tierCode: 2`). Exact `otAQ7b` lock flags and thinking availability on a **Free** Google account remain to be captured live.

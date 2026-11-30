@@ -40,8 +40,10 @@ Always use `node src/login.mjs` rather than copying cookies manually from your d
   export GEMINI_WEB_NO_SANDBOX=1
   ```
 
-## 5. `Model "gemini-4-carbon-high" is locked` (HTTP 403)
-**Gemini 4 Carbon** requires **Google AI Ultra**. On **Google AI Pro**, unlocked models are `gemini-4-auto`, `gemini-4-hydrogen-{low,medium,high}`, and `gemini-4-neon-{low,medium,high}`. Run `node src/doctor.mjs` to inspect what your account currently unlocks.
+## 5. `Model "gemini-4-carbon" is locked` (HTTP 403)
+**Gemini 4 Carbon** requires **Google AI Ultra**. On **Google AI Pro**, unlocked models are `gemini-4-auto`, `gemini-4-hydrogen` (`reasoning_effort`: `low`/`medium`/`high`), and `gemini-4-neon` (`reasoning_effort`: `low`/`medium`/`high`). Run `node src/doctor.mjs` to inspect what your account currently unlocks.
+
+If Gemini silently returns `3.5 Flash-Lite` (`X-Gemini-Served-Model: 3.5 Flash-Lite`) when you requested `gemini-4-neon` or `gemini-4-hydrogen`, check `GET /v1/quota` — Google routes requests to `3.5 Flash-Lite` once an account's 5-hour quota (`remaining = 0`) is depleted.
 
 ## 6. Slow / Hanging First Turn or Promo Overlays
 - On first startup, `BrowserEngine` takes ~2 seconds to boot headless Chromium and wait for `/app?hl=en`.

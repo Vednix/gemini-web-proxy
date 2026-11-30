@@ -1,6 +1,7 @@
 import { BrowserEngine } from './browser-engine.mjs';
 import {
   listConfiguredAccountIds,
+  maskEmail,
   readJsonSafe,
   resolveAccountConfig,
   sanitizeAccountId,
@@ -8,7 +9,7 @@ import {
 import { writeSecretJson } from './env.mjs';
 import { fetchAccountStatus } from './http.mjs';
 import { createLogger } from './log.mjs';
-import { parseAccountModels } from './models.mjs';
+import { normalizeCatalogModels, parseAccountModels } from './models.mjs';
 import { UsageTracker } from './usage-tracker.mjs';
 
 export class AccountPool {
@@ -33,7 +34,7 @@ export class AccountPool {
       const engine = options.engineFactory
         ? options.engineFactory(acctConfig)
         : new BrowserEngine(acctConfig, createLogger(`browser:${accountId}`, acctConfig.debug));
-      const initialCatalog = readJsonSafe(acctConfig.modelsCacheFile, null);
+      const initialCatalog = normalizeCatalogModels(readJsonSafe(acctConfig.modelsCacheFile, null));
       if (initialCatalog) {
         usageTracker.recordQuotaSnapshot(initialCatalog.quota || null, initialCatalog.tier || null);
       }
@@ -175,15 +176,18 @@ export class AccountPool {
       } else {
         const authenticated = all.filter((s) => Boolean(readJsonSafe(s.config.sessionFile)?.cookies?.length));
         const pool = authenticated.length > 0 ? authenticated : all;
-        // Prefer slot with highest known 5-hour remaining quota; round-robin tie-breaker
+        // When multiple browsers can run concurrently, prefer idle slots first, then highest remaining 5h quota
+        const preferIdle = this.maxActiveBrowsers > 1;
         const scored = pool.map((s, idx) => ({
           slot: s,
           idx,
+          busy: preferIdle && s.engine?.activeTurn ? 1 : 0,
           rem: s.catalogCache?.quota?.fiveHour?.remaining ?? 0,
         }));
-        scored.sort((a, b) => b.rem - a.rem);
+        scored.sort((a, b) => a.busy - b.busy || b.rem - a.rem);
+        const topBusy = scored[0].busy;
         const topRem = scored[0].rem;
-        const tied = scored.filter((item) => item.rem === topRem);
+        const tied = scored.filter((item) => item.busy === topBusy && item.rem === topRem);
         chosen = tied[this.roundRobinIdx % tied.length].slot;
         this.roundRobinIdx = (this.roundRobinIdx + 1) % 1_000_000;
       }
@@ -203,7 +207,7 @@ export class AccountPool {
       const usage = slot.usageTracker.getSummary();
       out.push({
         accountId: slot.accountId,
-        email: session?.email || cat?.email || null,
+        email: maskEmail(session?.email || cat?.email || null),
         authenticated: Boolean(session?.cookies?.length),
         sessionUpdatedAt: session?.updatedAt || null,
         tier: cat?.tier || usage.tier || null,

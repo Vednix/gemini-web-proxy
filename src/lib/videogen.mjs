@@ -42,9 +42,10 @@ export async function generateVideo({ engine, catalog, body = {} }) {
 
   const ratioRaw = String(body.aspect_ratio || '16:9').trim();
   const aspectRatio = ratioRaw === '9:16' ? '9:16' : '16:9';
+  const isVideoAlias = /^(gemini-video|veo.*)$/i.test(String(body.model || '').trim());
   const model = resolveModelRequest(
     catalog,
-    body.model && body.model !== 'gemini-video' ? body.model : 'gemini-4-neon-medium',
+    body.model && !isVideoAlias ? body.model : 'gemini-4-neon',
     body,
   );
 

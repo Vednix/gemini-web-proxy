@@ -639,7 +639,7 @@ show_details() {
     for address in $(local_addresses); do row "" "http://$address:$PORT/v1" "(other devices on your network)"; done
   fi
   if [ -n "$KEY" ]; then row "API key" "$KEY"; else row "API key" "none needed" "(type any placeholder if app requires one)"; fi
-  row "Models" "gemini-4-hydrogen-medium / gemini-4-neon-high" "(see GET /v1/models)"
+  row "Models" "gemini-4-hydrogen / gemini-4-neon / gemini-4-auto" "(reasoning: low, medium, high)"
   if summary=$(account_summary_text); then row "Accounts" "$summary"; else row "Accounts" "${C_YELLOW}not signed in yet${C_OFF}"; fi
   row "Usage API" "GET /v1/usage  |  GET /v1/quota  |  GET /v1/accounts"
   say ""
@@ -900,12 +900,15 @@ if [ "$INSTALLED" = 1 ] && [ "$ACTION" != update ] && [ "$ARGC" = 0 ] && [ "$TTY
       1) show_details ;;
       2) control_proxy || continue ;;
       3) section "Sign in to Google Gemini Web"
-         if sign_in force; then restart_checked; ok "signed in: $(account_summary_text || echo ready)"; else warn "sign-in did not complete"; fi ;;
+         set +e; node "$INSTALL_DIR/src/accounts.mjs" --menu-signin </dev/tty; code=$?; set -e
+         if [ "$code" = 0 ]; then restart_checked; fi
+         continue ;;
       4) set +e; node "$INSTALL_DIR/src/accounts.mjs" --interactive </dev/tty; code=$?; set -e
          if [ "$code" = 0 ]; then
            restart_checked
            if [ -f "$CONFIG_FILE" ]; then node "$INSTALL_DIR/src/sync.mjs" --config "$CONFIG_FILE" >/dev/null || true; fi
-         elif [ "$code" = 3 ]; then continue; fi ;;
+         fi
+         continue ;;
       5) section "Who will use the proxy?"
          CAN_GO_BACK=1; WENT_BACK=0
          settle_settings ask
@@ -919,10 +922,12 @@ if [ "$INSTALLED" = 1 ] && [ "$ACTION" != update ] && [ "$ARGC" = 0 ] && [ "$TTY
          if [ "$code" = 0 ]; then
            restart_checked
            if [ -f "$CONFIG_FILE" ]; then run_sync; fi
-         elif [ "$code" = 3 ]; then continue; fi ;;
+         fi
+         continue ;;
       7) section "System prompt"
          set +e; node "$INSTALL_DIR/src/set-system-prompt.mjs" </dev/tty; code=$?; set -e
-         if [ "$code" = 0 ]; then restart_checked; elif [ "$code" = 3 ]; then continue; fi ;;
+         if [ "$code" = 0 ]; then restart_checked; fi
+         continue ;;
       8) if autostart_on; then
            set_autostart 0 && ok "disabled start at boot (stops when you restart or stop it manually)"
          else
@@ -931,7 +936,8 @@ if [ "$INSTALLED" = 1 ] && [ "$ACTION" != update ] && [ "$ARGC" = 0 ] && [ "$TTY
       9) run_doctor; show_details ;;
       10) if [ -f "$INSTALL_DIR/src/log-settings.mjs" ]; then
             set +e; node "$INSTALL_DIR/src/log-settings.mjs" --log-file "$LOG_FILE" </dev/tty; code=$?; set -e
-            if [ "$code" = 0 ]; then restart_checked; elif [ "$code" = 3 ]; then continue; fi
+            if [ "$code" = 0 ]; then restart_checked; fi
+            continue
           else show_logs; fi ;;
       11) if have git; then
             CLONE_UPD=$(mktemp -d)

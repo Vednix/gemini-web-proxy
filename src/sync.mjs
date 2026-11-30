@@ -7,7 +7,7 @@ import { ensurePrivateDir, writeSecretJson } from './lib/env.mjs';
 import { fetchAccountStatus } from './lib/http.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
 import { configDrift, describeDrift, filterModels, resolveVisibleModels } from './lib/model-filter.mjs';
-import { openCodeModel, parseAccountModels } from './lib/models.mjs';
+import { normalizeCatalogModels, openCodeModel, parseAccountModels } from './lib/models.mjs';
 
 loadEnvFiles();
 
@@ -58,11 +58,11 @@ export function buildOpenCodeConfigPatch({
 
   if (setDefault && modelsToExpose.length > 0) {
     const preferred =
-      modelsToExpose.find((m) => m.id === 'gemini-4-neon-medium') ||
-      modelsToExpose.find((m) => m.id === 'gemini-4-hydrogen-medium') ||
+      modelsToExpose.find((m) => m.id === 'gemini-4-neon') ||
+      modelsToExpose.find((m) => m.id === 'gemini-4-hydrogen') ||
       modelsToExpose[0];
     const small =
-      modelsToExpose.find((m) => m.id === 'gemini-4-hydrogen-low') ||
+      modelsToExpose.find((m) => m.id === 'gemini-4-hydrogen') ||
       modelsToExpose.find((m) => m.id === 'gemini-4-auto') ||
       modelsToExpose[0];
     next.model = `${config.providerID}/${preferred.id}`;
@@ -159,7 +159,7 @@ export function removeOpenCodeSync(config) {
 }
 
 async function resolveCatalog(config, refresh) {
-  let catalog = readJsonSafe(config.modelsCacheFile);
+  let catalog = normalizeCatalogModels(readJsonSafe(config.modelsCacheFile));
   if (refresh || !catalog?.models?.length) {
     const session = readJsonSafe(config.sessionFile);
     if (session?.cookies?.length) {

@@ -19,7 +19,7 @@ import {
   parseSelectionList,
   resolveVisibleModels,
 } from './lib/model-filter.mjs';
-import { KNOWN_MODELS_FALLBACK, parseAccountModels } from './lib/models.mjs';
+import { KNOWN_MODELS_FALLBACK, normalizeCatalogModels, parseAccountModels } from './lib/models.mjs';
 import { BACK, createTui, lineReader } from './lib/tui.mjs';
 
 const args = process.argv.slice(2);
@@ -31,14 +31,15 @@ function flag(name) {
 }
 
 function getUnlockedCatalog(config) {
-  const cached = readJsonSafe(config.modelsCacheFile);
+  const cached = normalizeCatalogModels(readJsonSafe(config.modelsCacheFile));
   if (cached?.models?.length) {
     return cached.models.filter((m) => m.unlocked !== false);
   }
   const fallback = parseAccountModels(null, null);
   return fallback.models.length > 0 ? fallback.models : KNOWN_MODELS_FALLBACK.map((m) => ({
-    id: `${m.slugBase}${m.supportsThinking ? '-medium' : ''}`,
+    id: m.slugBase,
     name: m.label,
+    thinkingLevels: m.supportsThinking ? ['low', 'medium', 'high'] : [],
     thinkingLabel: m.supportsThinking ? 'Medium' : null,
     unlocked: true,
   }));
@@ -61,10 +62,12 @@ function modelSelectionValue(selectedModels, unlockedModels) {
 }
 
 function printTextModelLine(m, index, chosenSet) {
-  const think = m.thinkingLabel && !String(m.name || '').includes(`(${m.thinkingLabel})`) ? ` (${m.thinkingLabel})` : '';
+  const levels = Array.isArray(m.thinkingLevels) && m.thinkingLevels.length > 0
+    ? ` (reasoning: ${m.thinkingLevels.join('/')})`
+    : '';
   const pad = String(index + 1).padStart(2);
   console.log(
-    `   ${ui.violet(`${pad})`)} ${ui.mark(chosenSet.has(m.id))} ${m.id}  ${ui.dim(`${m.name || m.id}${think}`)}`,
+    `   ${ui.violet(`${pad})`)} ${ui.mark(chosenSet.has(m.id))} ${m.id}  ${ui.dim(`${m.name || m.id}${levels}`)}`,
   );
 }
 
@@ -118,17 +121,18 @@ async function askInteractive(config, unlocked) {
   const rl = lineReader();
   try {
     let visible = resolveVisibleModels(unlocked, config);
-    const thinkingOnly = unlocked.filter((m) => m.thinkingLevel === 'high' || m.id.endsWith('-high'));
-    const fastOnly = unlocked.filter((m) => m.id === 'gemini-4-auto' || m.id.endsWith('-low') || m.id.endsWith('-medium'));
+    const thinkingOnly = unlocked.filter((m) => (Array.isArray(m.thinkingLevels) && m.thinkingLevels.length > 0) || m.id.endsWith('-high'));
+    const fastOnly = unlocked.filter((m) => m.id === 'gemini-4-auto' || m.id === 'gemini-4-hydrogen' || m.id.includes('flash') || m.id.endsWith('-low'));
     let imgVal = String(process.env.GEMINI_WEB_IMAGE_MODELS || '').trim().toLowerCase() === 'none' ? 'none' : 'all';
     let vidVal = String(process.env.GEMINI_WEB_VIDEO_MODELS || '').trim().toLowerCase() === 'none' ? 'none' : 'all';
 
     console.log(ui.dim('  Hidden models are only left out of /v1/models and OpenCode; explicit requests still work.'));
+    console.log(ui.dim('  Reasoning effort (low / medium / high) is chosen inside your app/UI on each model.'));
 
     ui.section(`Text models (now: ${describeSelection(visible.map((m) => m.id), unlocked.map((m) => m.id))})`);
     ui.option(1, `All ${unlocked.length} unlocked models`, '(default)');
-    if (fastOnly.length > 0) ui.option(2, `Fast & everyday (${fastOnly.length})`, '(Auto, Low, Medium)');
-    if (thinkingOnly.length > 0) ui.option(3, `High-reasoning only (${thinkingOnly.length})`, '(High thinking depth)');
+    if (fastOnly.length > 0) ui.option(2, `Fast & everyday (${fastOnly.length})`, '(Auto, Hydrogen)');
+    if (thinkingOnly.length > 0) ui.option(3, `Reasoning-capable (${thinkingOnly.length})`, '(Hydrogen, Neon, Carbon)');
     ui.option(4, 'Choose them one by one');
     ui.option(0, 'Back', '(change nothing)');
     const textChoice = (await rl.question(ui.prompt('Choose', 'Enter keeps it'))).trim();

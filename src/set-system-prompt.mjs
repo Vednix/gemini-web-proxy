@@ -12,10 +12,12 @@ import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, readJsonSafe } from './lib/config.mjs';
 import { envFilePath, writeEnvValues } from './lib/env.mjs';
-import { KNOWN_MODELS_FALLBACK, parseAccountModels } from './lib/models.mjs';
+import { KNOWN_MODELS_FALLBACK, normalizeCatalogModels, parseAccountModels } from './lib/models.mjs';
 import {
   readCustomSystemPrompt,
+  resolveSystemPromptMode,
   SYSTEM_PROMPT_KEY,
+  SYSTEM_PROMPT_MODE_KEY,
   systemPromptKey,
   writeCustomSystemPrompt,
 } from './lib/system-prompt.mjs';
@@ -35,12 +37,12 @@ function flag(name) {
 }
 
 function listAvailableIds(config) {
-  const cached = readJsonSafe(config.modelsCacheFile);
+  const cached = normalizeCatalogModels(readJsonSafe(config.modelsCacheFile));
   const models = cached?.models?.length
     ? cached.models.filter((m) => m.unlocked !== false)
     : parseAccountModels(null, null).models;
   const ids = (models.length > 0 ? models : KNOWN_MODELS_FALLBACK.map((m) => ({
-    id: `${m.slugBase}${m.supportsThinking ? '-medium' : ''}`,
+    id: m.slugBase,
   }))).map((m) => m.id);
   return [...new Set(ids)];
 }
@@ -53,13 +55,21 @@ function currentPrompts(config, ids) {
   return { general, perModel };
 }
 
+function modeSummaryText(mode) {
+  if (mode === 'fallback') return 'fallback (only used when app sends NO system prompt)';
+  if (mode === 'override') return 'override (REPLACES app system prompt — may break coding agents!)';
+  return 'prepend (default: placed BEFORE the app prompt so both apply cleanly)';
+}
+
 function showPrompts(config, ids) {
   const { general, perModel } = currentPrompts(config, ids);
+  const mode = resolveSystemPromptMode();
   if (args.includes('--json')) {
-    console.log(JSON.stringify({ general, perModel: Object.fromEntries(perModel) }, null, 2));
+    console.log(JSON.stringify({ mode, general, perModel: Object.fromEntries(perModel) }, null, 2));
     return;
   }
-  ui.section('System prompt for apps that send none');
+  ui.section('System prompt settings');
+  console.log(`   ${ui.dim('Mode'.padEnd(32))} ${modeSummaryText(mode)}`);
   console.log(`   ${ui.dim('Every model'.padEnd(32))} ${general ? short(general) : ui.dim('none')}`);
   for (const [id, val] of perModel) {
     console.log(`   ${ui.dim(id.padEnd(32))} ${short(val)}`);
@@ -84,7 +94,7 @@ async function pickModel(rl, ids) {
 
 async function askPromptText(rl, label) {
   console.log(ui.dim('  One line. Use \\n for newlines, or @path/to/file.txt to load from a file.'));
-  console.log(ui.dim('  Only applied when a client sends no system message of its own.'));
+  console.log(ui.dim(`  Active mode: ${modeSummaryText(resolveSystemPromptMode())}`));
   return (await rl.question(ui.prompt(`Prompt for ${label}`, 'Enter: back'))).trim();
 }
 
@@ -96,7 +106,8 @@ async function askInteractive(config, ids) {
     ui.section('What do you want to do?');
     ui.option(1, 'Set the prompt for every model');
     ui.option(2, 'Set the prompt for one model', '(overrides the global prompt)');
-    if (general || perModel.length > 0) ui.option(3, 'Remove a prompt');
+    ui.option(3, 'Choose how proxy prompt combines with app prompts', '(prepend / fallback / override)');
+    if (general || perModel.length > 0) ui.option(4, 'Remove a prompt');
     ui.option(0, 'Back', '(change nothing)');
 
     const choice = (await rl.question(ui.prompt('Choose', '0'))).trim();
@@ -119,7 +130,20 @@ async function askInteractive(config, ids) {
       console.log(`  ${ui.green('[ok]')} ${id}: ${short(text)}`);
       return true;
     }
-    if (choice === '3' && (general || perModel.length > 0)) {
+    if (choice === '3') {
+      ui.section('How should your custom prompt interact with OpenCode / OpenCodex / Traycer?');
+      ui.option(1, 'Prepend (recommended)', 'Proxy prompt runs BEFORE the app prompt — preserves agent tools');
+      ui.option(2, 'Fallback only', 'Proxy prompt runs ONLY if the client app sent no system prompt');
+      ui.option(3, 'Override', 'Replaces the app prompt completely (may break coding agents)');
+      ui.option(0, 'Back');
+      const mChoice = (await rl.question(ui.prompt('Choose', '1'))).trim();
+      if (mChoice === '0' || !mChoice) return false;
+      const nextMode = mChoice === '2' ? 'fallback' : mChoice === '3' ? 'override' : 'prepend';
+      saveEnv({ [SYSTEM_PROMPT_MODE_KEY]: nextMode === 'prepend' ? null : nextMode });
+      console.log(`  ${ui.green('[ok]')} mode: ${modeSummaryText(nextMode)}`);
+      return true;
+    }
+    if (choice === '4' && (general || perModel.length > 0)) {
       const entries = [
         ...(general ? [['every model', SYSTEM_PROMPT_KEY, general]] : []),
         ...perModel.map(([id, val]) => [id, systemPromptKey(id), val]),

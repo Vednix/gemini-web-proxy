@@ -214,16 +214,17 @@ async function run() {
 
     const models = await (await fetch(`${baseUrl}/v1/models`, { headers: authHeaders })).json();
     const ids = models.data.map((m) => m.id);
-    assert.ok(ids.includes('gemini-4-hydrogen-medium'));
-    assert.ok(ids.includes('gemini-4-neon-high'));
+    assert.ok(ids.includes('gemini-4-hydrogen'));
+    assert.ok(ids.includes('gemini-4-neon'));
     console.log(`   OK: tier=${health.tier}, models=${ids.join(', ')}`);
 
-    console.log('2. Testing SSE stream on gemini-4-hydrogen-medium...');
+    console.log('2. Testing SSE stream on gemini-4-hydrogen...');
     const hydroRes = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: 'gemini-4-hydrogen-medium',
+        model: 'gemini-4-hydrogen',
+        reasoning_effort: 'medium',
         stream: true,
         messages: [{ role: 'user', content: 'Reply with only the word HYDROGEN_SMOKE_OK.' }],
       }),
@@ -244,12 +245,13 @@ async function run() {
     assert.ok(acctsJson.data?.length >= 1, 'Expected at least 1 account in /v1/accounts');
     console.log(`   OK: 5h=${quotaJson.quota.fiveHour.remaining}/${quotaJson.quota.fiveHour.total}, trackedRequests=${usageJson.totals.requests}`);
 
-    console.log('3. Testing SSE reasoning_content on gemini-4-neon-high...');
+    console.log('3. Testing SSE reasoning_content on gemini-4-neon (high)...');
     const neonRes = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: 'gemini-4-neon-high',
+        model: 'gemini-4-neon',
+        reasoning_effort: 'high',
         stream: true,
         messages: [
           {

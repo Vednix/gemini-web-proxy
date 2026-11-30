@@ -464,7 +464,7 @@ function Show-Details {
     foreach ($address in $addresses) { Row '' "http://$($address.IPAddress):${portValue}/v1" 'White' "(other devices, $($address.InterfaceAlias))" }
   }
   if ($keyValue) { Row 'API key' $keyValue } else { Row 'API key' 'none needed' 'White' '(enter any placeholder if required by app)' }
-  Row 'Models' 'gemini-4-hydrogen-medium / gemini-4-neon-high' 'White' '(see GET /v1/models)'
+  Row 'Models' 'gemini-4-hydrogen / gemini-4-neon / gemini-4-auto' 'White' '(reasoning: low, medium, high)'
   if ($summary) {
     $acColor = if ($summary -match 'session expired') { 'Yellow' } else { 'White' }
     Row 'Accounts' $summary $acColor
@@ -818,12 +818,19 @@ function Show-Menu {
   switch (Ask 'Choose' '1') {
     '1' { Show-Details }
     '2' { Control-Proxy ($running -or [bool](Get-ProxyProcesses)) }
-    '3' { if (Invoke-SignIn) { Restart-Proxy } }
+    '3' {
+      Write-Host ''
+      $acctPath = Join-Path $InstallDir 'src\accounts.mjs'
+      $p = Start-Process -FilePath $script:NodeExe -ArgumentList @("`"$acctPath`"", '--menu-signin') -NoNewWindow -Wait -PassThru
+      if ($p.ExitCode -eq 0) { Restart-Proxy }
+      $script:SkipPause = $true
+    }
     '4' {
       Write-Host ''
       $acctPath = Join-Path $InstallDir 'src\accounts.mjs'
       $p = Start-Process -FilePath $script:NodeExe -ArgumentList @("`"$acctPath`"", '--interactive') -NoNewWindow -Wait -PassThru
-      if ($p.ExitCode -eq 0) { Invoke-Sync; Restart-Proxy } elseif ($p.ExitCode -eq 3) { $script:SkipPause = $true }
+      if ($p.ExitCode -eq 0) { Invoke-Sync; Restart-Proxy }
+      $script:SkipPause = $true
     }
     '5' {
       $script:WentBack = $false
@@ -840,13 +847,15 @@ function Show-Menu {
       Write-Host ''
       $chooserPath = Join-Path $InstallDir 'src\choose-models.mjs'
       $p = Start-Process -FilePath $script:NodeExe -ArgumentList @("`"$chooserPath`"") -NoNewWindow -Wait -PassThru
-      if ($p.ExitCode -eq 0) { Invoke-Sync; Restart-Proxy } elseif ($p.ExitCode -eq 3) { $script:SkipPause = $true }
+      if ($p.ExitCode -eq 0) { Invoke-Sync; Restart-Proxy }
+      $script:SkipPause = $true
     }
     '7' {
       Write-Host ''
       $setterPath = Join-Path $InstallDir 'src\set-system-prompt.mjs'
       $p = Start-Process -FilePath $script:NodeExe -ArgumentList @("`"$setterPath`"") -NoNewWindow -Wait -PassThru
-      if ($p.ExitCode -eq 0) { Restart-Proxy } elseif ($p.ExitCode -eq 3) { $script:SkipPause = $true }
+      if ($p.ExitCode -eq 0) { Restart-Proxy }
+      $script:SkipPause = $true
     }
     '8' {
       if ($autostart) { Disable-Autostart; Ok 'disabled automatic start at sign-in' }
@@ -868,7 +877,8 @@ function Show-Menu {
       if (Test-Path $logSettings) {
         Write-Host ''
         $p = Start-Process -FilePath $script:NodeExe -ArgumentList @("`"$logSettings`"", '--log-file', "`"$LogFile`"") -NoNewWindow -Wait -PassThru
-        if ($p.ExitCode -eq 0) { Restart-Proxy } elseif ($p.ExitCode -eq 3) { $script:SkipPause = $true }
+        if ($p.ExitCode -eq 0) { Restart-Proxy }
+        $script:SkipPause = $true
       } else { Show-Log }
     }
     '11' {

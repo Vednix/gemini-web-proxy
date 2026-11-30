@@ -109,22 +109,28 @@ async function downloadBestImage(engine, url) {
 
 function stageImageBuffer(buffer, mimeType = 'image/png') {
   const stageDir = path.join(os.tmpdir(), `gemini-web-edit-${crypto.randomUUID()}`);
-  mkdirSync(stageDir, { recursive: true });
-  const ext = mimeType.includes('jpeg') || mimeType.includes('jpg')
-    ? 'jpg'
-    : mimeType.includes('webp')
-      ? 'webp'
-      : 'png';
-  const filePath = path.join(stageDir, `input.${ext}`);
-  writeFileSync(filePath, buffer);
-  return {
-    filePath,
-    cleanup: () => {
-      try {
-        rmSync(stageDir, { recursive: true, force: true });
-      } catch {}
-    },
+  const cleanup = () => {
+    try {
+      rmSync(stageDir, { recursive: true, force: true });
+    } catch {}
   };
+  try {
+    mkdirSync(stageDir, { recursive: true });
+    const ext = mimeType.includes('jpeg') || mimeType.includes('jpg')
+      ? 'jpg'
+      : mimeType.includes('webp')
+        ? 'webp'
+        : 'png';
+    const filePath = path.join(stageDir, `input.${ext}`);
+    writeFileSync(filePath, buffer);
+    return {
+      filePath,
+      cleanup,
+    };
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
 }
 
 /**
@@ -170,24 +176,74 @@ async function downloadFirstNonBlankImage(engine, imageUrls) {
 
 export function listImageModels(catalog) {
   const enabled = catalog?.tools?.image?.enabled !== false;
+  const aspectRatios = Object.keys(catalog?.tools?.image?.aspectRatios || {
+    '1:1': 61,
+    '9:16': 59,
+    '3:4': 60,
+    '4:3': 62,
+    '16:9': 63,
+  });
+  const aliases = ['nano-banana', 'nano-banana-2', 'nano-banana-pro', 'imagen-3', 'gpt-image-1', 'dall-e-3'];
+  const generationControls = {
+    prompt: { type: 'string', required: true },
+    n: { type: 'integer', default: 1, min: 1, max: 1 },
+    response_format: { type: 'enum', options: ['b64_json', 'url'], default: 'b64_json' },
+    aspect_ratio: { type: 'enum', options: aspectRatios, default: '1:1' },
+    size: {
+      type: 'enum',
+      options: Object.keys(SIZE_TO_RATIO),
+      default: '1024x1024',
+      note: 'mapped to closest supported aspect_ratio when aspect_ratio is omitted',
+    },
+    model: {
+      type: 'enum',
+      options: ['gemini-image', ...aliases],
+      default: 'gemini-image',
+      note: 'optional backing Gemini chat model or image alias',
+    },
+  };
+  const editControls = {
+    prompt: { type: 'string', required: true },
+    image: {
+      type: 'images',
+      required: true,
+      min: 1,
+      max: 1,
+      formats: ['png', 'jpeg', 'webp'],
+      note: 'multipart file upload or base64 data URL (in-memory only; no files stored on proxy)',
+    },
+    n: { type: 'integer', default: 1, min: 1, max: 1 },
+    response_format: { type: 'enum', options: ['b64_json', 'url'], default: 'b64_json' },
+    aspect_ratio: { type: 'enum', options: aspectRatios, default: '1:1' },
+  };
+  const baseEntry = {
+    id: 'gemini-image',
+    object: 'model',
+    owned_by: 'google-gemini-web',
+    name: 'Nano Banana / Gemini Image',
+    description: 'Gemini Web image tool (Nano Banana / Imagen)',
+    aliases,
+    aspect_ratios: aspectRatios,
+    default: true,
+    nsfw: false,
+  };
+
   return {
     object: 'list',
-    data: enabled
-      ? [
-          {
-            id: 'gemini-image',
-            object: 'model',
-            owned_by: 'google-gemini-web',
-            aspect_ratios: Object.keys(catalog?.tools?.image?.aspectRatios || {
-              '1:1': 61,
-              '9:16': 59,
-              '3:4': 60,
-              '4:3': 62,
-              '16:9': 63,
-            }),
-          },
-        ]
-      : [],
+    route: 'web',
+    data: enabled ? [{ ...baseEntry, controls: generationControls }] : [],
+    generation: {
+      route: 'web',
+      endpoint: '/v1/images/generations',
+      default: 'gemini-image',
+      data: enabled ? [{ ...baseEntry, object: 'image_model', controls: generationControls }] : [],
+    },
+    edit: {
+      route: 'web',
+      endpoint: '/v1/images/edits',
+      default: 'gemini-image',
+      data: enabled ? [{ ...baseEntry, object: 'image_edit_model', controls: editControls }] : [],
+    },
   };
 }
 
@@ -205,9 +261,10 @@ export async function generateImage({ engine, catalog, body = {} }) {
     throw err;
   }
 
+  const isImageAlias = /^(gemini-image|nano-banana.*|imagen.*|gpt-image.*|dall-e.*)$/i.test(String(body.model || '').trim());
   const model = resolveModelRequest(
     catalog,
-    body.model && body.model !== 'gemini-image' ? body.model : 'gemini-4-neon-medium',
+    body.model && !isImageAlias ? body.model : 'gemini-4-neon',
     body,
   );
   const aspectRatio = aspectRatioFromSize(body.size, body.aspect_ratio);
@@ -283,9 +340,10 @@ export async function editImage({ engine, catalog, fields = {}, files = [], body
 
   const staged = stageImageBuffer(inputBuffer, inputMime);
   try {
+    const isImageAlias = /^(gemini-image|nano-banana.*|imagen.*|gpt-image.*|dall-e.*)$/i.test(String(params.model || '').trim());
     const model = resolveModelRequest(
       catalog,
-      params.model && params.model !== 'gemini-image' ? params.model : 'gemini-4-neon-medium',
+      params.model && !isImageAlias ? params.model : 'gemini-4-neon',
       params,
     );
     const aspectRatio = aspectRatioFromSize(params.size, params.aspect_ratio);

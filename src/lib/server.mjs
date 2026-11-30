@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
-import { readJsonSafe } from './config.mjs';
+import { maskEmail, readJsonSafe } from './config.mjs';
 import {
   parseEmulatedResponse,
   serializeMessagesToPrompt,
@@ -14,9 +14,9 @@ import {
 } from './imagegen.mjs';
 import { createLogger, excerpt } from './log.mjs';
 import { filterModels, resolveVisibleModels } from './model-filter.mjs';
-import { resolveModelRequest, toOpenAIModelObject } from './models.mjs';
+import { normalizeCatalogModels, resolveModelRequest, toOpenAIModelObject } from './models.mjs';
 import { estimatePromptTokens, estimateTextTokens } from './sanitize.mjs';
-import { resolveSystemPrompt } from './system-prompt.mjs';
+import { resolveSystemPrompt, resolveSystemPromptMode } from './system-prompt.mjs';
 import { UsageTracker } from './usage-tracker.mjs';
 import { generateVideo, listVideoModels } from './videogen.mjs';
 
@@ -84,6 +84,7 @@ async function runTurnWithImageFallback({
   config,
   resolvedModel,
   customSystemPrompt,
+  systemPromptMode,
   slot,
   abortController,
   logger,
@@ -128,6 +129,7 @@ async function runTurnWithImageFallback({
       const rebuilt = serializeMessagesToPrompt({
         messages: stagedState.staged.messages,
         customSystemPrompt,
+        systemPromptMode,
         tools: body.tools || [],
         toolChoice: body.tool_choice || 'auto',
         responseFormat: body.response_format || null,
@@ -154,6 +156,19 @@ function logChatSummary(logger, config, modelLabel, accountId, parsed) {
     logger.info(`<- chat ${modelLabel} (${accountId}) • <- tools: ${toolSummary}`);
   } else {
     logger.info(`<- chat ${modelLabel} (${accountId}) • text: ${excerpt(parsed.content, 120, config.logContent)}`);
+  }
+}
+
+function warnIfSilentDowngrade(logger, resolvedModel, turn, accountId, catalog) {
+  const served = turn?.servedModelLabel;
+  if (!served || !resolvedModel) return;
+  const requestedIsFlashLite = resolvedModel.modelNumber === 2 || /auto|flash-lite/i.test(resolvedModel.id || '');
+  if (!requestedIsFlashLite && /flash-lite/i.test(served)) {
+    const fiveRem = catalog?.quota?.fiveHour?.remaining;
+    const quotaNote = fiveRem === 0 ? ' (5h quota depleted: remaining=0)' : '';
+    logger.warn(
+      `Gemini silently downgraded ${resolvedModel.id} -> "${served}" for account "${accountId}"${quotaNote}.`,
+    );
   }
 }
 
@@ -264,7 +279,7 @@ function buildFallbackPool({ config, engine, getCatalog, refreshCatalog }) {
       return cat;
     },
     getCatalog: async (fetchIfMissing = true) => {
-      const cat = await getCatalog(fetchIfMissing);
+      const cat = normalizeCatalogModels(await getCatalog(fetchIfMissing));
       if (cat) {
         slot.catalogCache = cat;
         usageTracker.recordQuotaSnapshot(cat?.quota || null, cat?.tier || null);
@@ -298,7 +313,7 @@ function buildFallbackPool({ config, engine, getCatalog, refreshCatalog }) {
       return [
         {
           accountId,
-          email: session?.email || cat?.email || null,
+          email: maskEmail(session?.email || cat?.email || null),
           authenticated: Boolean(session?.cookies?.length),
           sessionUpdatedAt: session?.updatedAt || null,
           tier: cat?.tier || usage.tier || null,
@@ -426,7 +441,7 @@ export function createProxyServer({
         const session = target.config?.sessionFile ? readJsonSafe(target.config.sessionFile) : null;
         sendJson(res, 200, {
           accountId: target.accountId,
-          email: session?.email || catalog?.email || null,
+          email: maskEmail(session?.email || catalog?.email || null),
           tier: catalog?.tier || 'unknown',
           updatedAt: catalog?.updatedAt || new Date().toISOString(),
           quota: catalog?.quota || target.usageTracker?.state?.latestQuota || null,
@@ -444,13 +459,13 @@ export function createProxyServer({
         const force = reqUrl.searchParams.get('refresh') === '1';
         const showAll = reqUrl.searchParams.get('all') === '1';
         const target = headerAccount ? pool.getSlot(headerAccount) : pool.getDefaultSlot();
-        const catalog = force ? await target.refreshCatalog() : await target.getCatalog(true);
+        const catalog = normalizeCatalogModels(force ? await target.refreshCatalog() : await target.getCatalog(true));
         const visible = showAll
           ? filterModels(catalog?.models || [], [])
           : resolveVisibleModels(catalog?.models || [], config);
         sendJson(res, 200, {
           object: 'list',
-          data: visible.map(toOpenAIModelObject),
+          data: visible.map((m) => toOpenAIModelObject(m, config?.providerID || 'gemini-web')),
         });
         return;
       }
@@ -607,8 +622,10 @@ export function createProxyServer({
         });
         const catalog = await slot.getCatalog(true);
         const resolvedModel = resolveModelRequest(catalog, cleanModel, body);
-        const modelLabel = resolvedModel?.id || cleanModel || 'gemini-4-hydrogen-medium';
-        const customSystemPrompt = resolveSystemPrompt(config, modelLabel);
+        const modelLabel = resolvedModel?.id || cleanModel || 'gemini-4-hydrogen';
+        const logLabel = resolvedModel?.thinkingKey ? `${modelLabel}[${resolvedModel.thinkingKey}]` : modelLabel;
+        const customSystemPrompt = resolveSystemPrompt(config, modelLabel, process.env, resolvedModel?.thinkingKey || '');
+        const systemPromptMode = resolveSystemPromptMode(process.env);
         const stream = Boolean(body.stream);
         const completionId = `chatcmpl_${crypto.randomBytes(12).toString('hex')}`;
         const created = Math.floor(Date.now() / 1000);
@@ -624,6 +641,7 @@ export function createProxyServer({
           const built = serializeMessagesToPrompt({
             messages: stagedState.staged.messages,
             customSystemPrompt,
+            systemPromptMode,
             tools: body.tools || [],
             toolChoice: body.tool_choice || 'auto',
             responseFormat: body.response_format || null,
@@ -660,6 +678,7 @@ export function createProxyServer({
                 config,
                 resolvedModel,
                 customSystemPrompt,
+                systemPromptMode,
                 slot,
                 abortController,
                 logger,
@@ -687,6 +706,7 @@ export function createProxyServer({
                 },
               });
 
+              let finalTurn = turn1;
               let finalText = turn1.text;
               let totalThoughts = turn1.thoughts || '';
               let parsed = parseEmulatedResponse(finalText, stagedState.activeTools, body.tool_choice);
@@ -722,12 +742,14 @@ export function createProxyServer({
                     }
                   },
                 });
+                finalTurn = turn2;
                 finalText = turn2.text;
                 totalThoughts += turn2.thoughts || '';
                 parsed = parseEmulatedResponse(finalText, stagedState.activeTools, body.tool_choice);
               }
 
-              logChatSummary(logger, config, modelLabel, slot.accountId, parsed);
+              warnIfSilentDowngrade(logger, resolvedModel, finalTurn, slot.accountId, catalog);
+              logChatSummary(logger, config, logLabel, slot.accountId, parsed);
               const textToks = estimateTextTokens(finalText);
               const reasonToks = estimateTextTokens(totalThoughts);
               const completionTokens = textToks + reasonToks;
@@ -813,6 +835,7 @@ export function createProxyServer({
             config,
             resolvedModel,
             customSystemPrompt,
+            systemPromptMode,
             slot,
             abortController,
             logger,
@@ -833,7 +856,8 @@ export function createProxyServer({
             parsed = parseEmulatedResponse(turn.text, stagedState.activeTools, body.tool_choice);
           }
 
-          logChatSummary(logger, config, modelLabel, slot.accountId, parsed);
+          warnIfSilentDowngrade(logger, resolvedModel, turn, slot.accountId, catalog);
+          logChatSummary(logger, config, logLabel, slot.accountId, parsed);
           const textToks = estimateTextTokens(turn.text);
           const reasonToks = estimateTextTokens(turn.thoughts);
           const completionTokens = textToks + reasonToks;
@@ -856,6 +880,9 @@ export function createProxyServer({
           };
           if (turn.thoughts) message.reasoning_content = turn.thoughts;
           if (parsed.toolCalls.length > 0) message.tool_calls = parsed.toolCalls;
+
+          const extraHeaders = quotaHeaders(slot, catalog);
+          if (turn.servedModelLabel) extraHeaders['X-Gemini-Served-Model'] = turn.servedModelLabel;
 
           sendJson(
             res,
@@ -884,7 +911,7 @@ export function createProxyServer({
                 served_thinking_level: turn.servedThinkingLevel,
               },
             },
-            quotaHeaders(slot, catalog),
+            extraHeaders,
           );
           return;
         } finally {

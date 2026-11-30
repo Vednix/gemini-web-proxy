@@ -371,6 +371,12 @@ export class BrowserEngine {
       await this.pageCdp.send('Page.navigate', { url: 'https://gemini.google.com/app?hl=en' });
     }
     await this._waitForComposerReady(15000);
+    const hasOldTurns = await this._eval(`Boolean(document.querySelector('model-response, user-query'))`);
+    if (hasOldTurns) {
+      this.log.debug('New chat button left prior turns in DOM; navigating directly to /app');
+      await this.pageCdp.send('Page.navigate', { url: 'https://gemini.google.com/app?hl=en' });
+      await this._waitForComposerReady(15000);
+    }
     await this._dismissOverlays();
 
     const tempState = await this._eval(`(() => {
@@ -619,11 +625,37 @@ export class BrowserEngine {
     await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace' });
     await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace' });
 
-    const text = String(prompt || '');
-    // Chunk Input.insertText for very large prompts so DevTools never drops frames
-    const chunkSize = 8000;
-    for (let i = 0; i < text.length; i += chunkSize) {
-      await this.pageCdp.send('Input.insertText', { text: text.slice(i, i + chunkSize) });
+    // Neutralize bare @Workspace/@Drive triggers so Gemini does not bind built-in extensions
+    const text = String(prompt || '').replace(
+      /@(Workspace|Google Drive|Gmail|Google Docs|Drive)\b/gi,
+      '@\u200B$1',
+    );
+    let pasted = false;
+    if (text.length > 4000) {
+      pasted = await this._eval(`((val) => {
+        const editor = document.querySelector('.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"]');
+        if (!editor) return false;
+        editor.focus();
+        try {
+          const dt = new DataTransfer();
+          dt.setData('text/plain', val);
+          const evt = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+          editor.dispatchEvent(evt);
+        } catch {}
+        if ((editor.innerText || '').trim().length < Math.min(200, val.length)) {
+          try {
+            document.execCommand('insertText', false, val);
+          } catch {}
+        }
+        return (editor.innerText || '').trim().length >= Math.min(200, val.length);
+      })(${JSON.stringify(text)})`).catch(() => false);
+    }
+    if (!pasted) {
+      // Chunk Input.insertText for medium/fallback prompts so DevTools never drops frames
+      const chunkSize = 8000;
+      for (let i = 0; i < text.length; i += chunkSize) {
+        await this.pageCdp.send('Input.insertText', { text: text.slice(i, i + chunkSize) });
+      }
     }
 
     const deadline = Date.now() + 3000;
@@ -690,8 +722,58 @@ export class BrowserEngine {
 
   async fetchMediaBase64(urlStr) {
     return this.enqueue(async () => {
+      await this.ensureStarted();
+      let cdpErr = null;
       try {
-        await this.ensureStarted();
+        await this.pageCdp.send('Network.enable').catch(() => {});
+        const tree = await this.pageCdp.send('Page.getFrameTree');
+        const frameId = tree?.frameTree?.frame?.id;
+        if (frameId) {
+          const loaded = await this.pageCdp.send('Network.loadNetworkResource', {
+            frameId,
+            url: urlStr,
+            options: { disableCache: false, includeCredentials: true },
+          });
+          const resource = loaded?.resource;
+          if (resource?.success && (!resource.httpStatusCode || resource.httpStatusCode < 400) && resource.stream) {
+            const chunks = [];
+            try {
+              while (true) {
+                const part = await this.pageCdp.send('IO.read', {
+                  handle: resource.stream,
+                  size: 1048576,
+                });
+                if (part.data) {
+                  chunks.push(Buffer.from(part.data, part.base64Encoded ? 'base64' : 'utf8'));
+                }
+                if (part.eof) break;
+              }
+            } finally {
+              await this.pageCdp.send('IO.close', { handle: resource.stream }).catch(() => {});
+            }
+            const buf = Buffer.concat(chunks);
+            if (buf.length > 0) {
+              const rawCt =
+                resource.headers?.['content-type'] ||
+                resource.headers?.['Content-Type'] ||
+                'application/octet-stream';
+              return {
+                mimeType: String(rawCt).split(';')[0].trim(),
+                base64: buf.toString('base64'),
+                size: buf.length,
+              };
+            }
+          }
+          if (resource?.httpStatusCode >= 400) {
+            throw new Error(`CDP HTTP ${resource.httpStatusCode}`);
+          }
+        }
+      } catch (err) {
+        cdpErr = err;
+      }
+
+      let browserErr = cdpErr;
+      try {
         return await this._eval(`(async (url) => {
           const res = await fetch(url, { credentials: 'include' });
           if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -705,32 +787,38 @@ export class BrowserEngine {
           }
           return { mimeType: ct, base64: btoa(bin), size: bytes.length };
         })(${JSON.stringify(urlStr)})`);
-      } catch (browserErr) {
-        const session = readJsonSafe(this.config.sessionFile);
-        const attemptNodeDownload = async (family) => {
-          const res = await httpsRequest(urlStr, {
-            method: 'GET',
-            cookies: session?.cookies || [],
-            responseType: 'buffer',
-            timeoutMs: 25000,
-            family,
-          });
-          if (res.statusCode >= 400) {
-            throw new Error(`Media download failed (${browserErr.message}; Node HTTP ${res.statusCode})`);
-          }
-          return {
-            mimeType: String(res.headers['content-type'] || 'application/octet-stream').split(';')[0].trim(),
-            base64: res.buffer.toString('base64'),
-            size: res.buffer.length,
-          };
-        };
-        try {
-          return await attemptNodeDownload(4);
-        } catch (v4Err) {
-          return await attemptNodeDownload(undefined).catch(() => {
-            throw v4Err;
-          });
+      } catch (err) {
+        browserErr = cdpErr ? new Error(`${cdpErr.message}; ${err.message}`) : err;
+      }
+
+      const session = readJsonSafe(this.config.sessionFile);
+      const liveCookiesRes = await this.browserCdp?.send('Storage.getCookies').catch(() => null);
+      const liveCookies = Array.isArray(liveCookiesRes?.cookies) ? liveCookiesRes.cookies : [];
+      const cookies = liveCookies.length > 0 ? [...liveCookies, ...(session?.cookies || [])] : session?.cookies || [];
+      const attemptNodeDownload = async (family) => {
+        const res = await httpsRequest(urlStr, {
+          method: 'GET',
+          headers: { Referer: 'https://gemini.google.com/' },
+          cookies,
+          responseType: 'buffer',
+          timeoutMs: 25000,
+          family,
+        });
+        if (res.statusCode >= 400) {
+          throw new Error(`Media download failed (${browserErr?.message || 'browser fetch failed'}; Node HTTP ${res.statusCode})`);
         }
+        return {
+          mimeType: String(res.headers['content-type'] || 'application/octet-stream').split(';')[0].trim(),
+          base64: res.buffer.toString('base64'),
+          size: res.buffer.length,
+        };
+      };
+      try {
+        return await attemptNodeDownload(4);
+      } catch (v4Err) {
+        return await attemptNodeDownload(undefined).catch(() => {
+          throw v4Err;
+        });
       }
     });
   }

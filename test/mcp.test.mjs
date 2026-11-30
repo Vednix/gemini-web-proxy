@@ -16,7 +16,14 @@ test('MCP dispatcher responds to initialize, tools/list, and tools/call over new
 
   const dispatch = createMcpDispatcher({
     callProxy: async ({ reqPath }) => {
-      if (reqPath === '/v1/images/models') return { data: [{ id: 'gemini-image' }] };
+      if (reqPath === '/v1/images/models') {
+        return {
+          object: 'list',
+          data: [{ id: 'gemini-image', aliases: ['nano-banana'] }],
+          generation: { default: 'gemini-image', data: [{ id: 'gemini-image' }] },
+          edit: { default: 'gemini-image', data: [{ id: 'gemini-image' }] },
+        };
+      }
       if (reqPath === '/v1/videos/models') return { data: [{ id: 'gemini-video' }] };
       if (reqPath === '/v1/images/generations') {
         return { data: [{ b64_json: Buffer.from('PNGDATA').toString('base64'), mime_type: 'image/png', revised_prompt: 'hex' }] };
@@ -36,9 +43,37 @@ test('MCP dispatcher responds to initialize, tools/list, and tools/call over new
 
     const lines = received.join('').trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(lines[0].result.serverInfo.name, 'gemini-web-media');
-    assert.equal(lines[1].result.tools.length, 4);
+    assert.equal(lines[1].result.tools.length, 5);
+    assert.ok(lines[1].result.tools.some((t) => t.name === 'list_image_models'));
 
-    // 2. Content-Length framed tools/call saves file on client disk when output_path given
+    // 2. Stateless default: without output_path / output_dir, returns image in memory and writes nothing
+    received.length = 0;
+    input.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 21,
+      method: 'tools/call',
+      params: { name: 'generate_image', arguments: { prompt: 'stateless hex' } },
+    })}\n`);
+    await new Promise((r) => setTimeout(r, 40));
+    const statelessRes = JSON.parse(received.join('').trim());
+    const statelessMeta = JSON.parse(statelessRes.result.content[0].text);
+    assert.equal(statelessMeta.saved_to, null);
+    assert.equal(statelessRes.result.content[1].type, 'image');
+
+    // 3. list_image_models returns generation + edit catalog
+    received.length = 0;
+    input.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 22,
+      method: 'tools/call',
+      params: { name: 'list_image_models', arguments: {} },
+    })}\n`);
+    await new Promise((r) => setTimeout(r, 40));
+    const modelsRes = JSON.parse(received.join('').trim());
+    const modelsJson = JSON.parse(modelsRes.result.content[0].text);
+    assert.equal(modelsJson.generation.default, 'gemini-image');
+
+    // 4. Content-Length framed tools/call saves file on client disk ONLY when output_path/output_dir given
     received.length = 0;
     const callPayload = JSON.stringify({
       jsonrpc: '2.0',

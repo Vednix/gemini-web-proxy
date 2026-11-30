@@ -43,10 +43,10 @@ export function resolveVisibleModels(catalogModels = [], config = {}, env = proc
     if (lower === 'none') return [];
     if (lower === 'all') return unlocked;
     if (lower === 'thinking') {
-      return unlocked.filter((m) => m.thinkingLevel === 'high' || m.id.endsWith('-high'));
+      return unlocked.filter((m) => (Array.isArray(m.thinkingLevels) && m.thinkingLevels.length > 0) || m.id.endsWith('-high'));
     }
     if (lower === 'fast') {
-      return unlocked.filter((m) => m.id === 'gemini-4-auto' || m.id.endsWith('-low') || m.id.endsWith('-medium'));
+      return unlocked.filter((m) => m.id === 'gemini-4-auto' || m.id === 'gemini-4-hydrogen' || m.id.includes('flash') || m.id.endsWith('-low'));
     }
     return filterModels(unlocked, parseSelectionList(envSpec));
   }
@@ -85,12 +85,20 @@ export function configDrift(catalog, openCodeConfig, providerID = 'gemini-web') 
 
   const missingInConfig = [...catalogIds].filter((id) => !configuredIds.has(id));
   const extraInConfig = [...configuredIds].filter((id) => !catalogIds.has(id));
-  const changed = missingInConfig.length > 0 || extraInConfig.length > 0;
+  const missingVariants = unlocked.filter(
+    (m) =>
+      Array.isArray(m.thinkingLevels) &&
+      m.thinkingLevels.length > 0 &&
+      configuredModels[m.id] &&
+      !configuredModels[m.id].variants,
+  ).length;
+  const changed = missingInConfig.length > 0 || extraInConfig.length > 0 || missingVariants > 0;
 
   return {
     changed,
     missingInConfig,
     extraInConfig,
+    missingVariants,
     catalogCount: catalogIds.size,
     configuredCount: configuredIds.size,
   };
@@ -106,6 +114,9 @@ export function describeDrift(drift) {
   }
   if (drift.extraInConfig.length > 0) {
     parts.push(`-${drift.extraInConfig.length} stale (${drift.extraInConfig.join(', ')})`);
+  }
+  if (drift.missingVariants > 0) {
+    parts.push(`${drift.missingVariants} missing reasoning variants`);
   }
   return parts.join('; ');
 }

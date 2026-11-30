@@ -47,11 +47,14 @@ node scripts/check-system-prompt.mjs --runs 3
 | `GEMINI_WEB_IMAGE_MODELS` | `all` | Set `none` to hide `gemini-image` |
 | `GEMINI_WEB_VIDEO_MODELS` | `all` | Set `none` to hide `gemini-video` |
 | `GEMINI_WEB_IMAGE_KEEP_REFUSED` | `0` | Set `1` to bypass blank/all-black PNG refusal filtering |
-| `GEMINI_WEB_SYSTEM_PROMPT` | _(unset)_ | Default system prompt when client sends none (`\n` or `@file`) |
-| `GEMINI_WEB_SYSTEM_PROMPT_<MODEL>` | _(unset)_ | Model-specific system prompt override |
+| `GEMINI_WEB_SYSTEM_PROMPT` | _(unset)_ | Global system prompt (`\n` or `@file`) applied per `GEMINI_WEB_SYSTEM_PROMPT_MODE` |
+| `GEMINI_WEB_SYSTEM_PROMPT_<MODEL>` | _(unset)_ | Model-specific system prompt (also supports `_LOW`, `_MEDIUM`, `_HIGH` suffixes) |
+| `GEMINI_WEB_SYSTEM_PROMPT_MODE` | `prepend` | How proxy prompts combine with client prompts: `prepend`, `fallback`, or `override` |
 | `GEMINI_WEB_MCP` | `on` | Set `off` to skip registering `gemini-web-media` during OpenCode sync |
 | `GEMINI_WEB_MCP_BASE_URL` | _(local)_ | Remote proxy `/v1` URL for `gemini-web-mcp` |
 | `GEMINI_WEB_MCP_API_KEY` | _(unset)_ | API key for remote `gemini-web-mcp` target |
+| `GEMINI_WEB_MCP_OUTPUT_DIR` | _(unset)_ | Optional default folder for `gemini-web-mcp` (unset = stateless base64 in memory) |
+| `GEMINI_WEB_EXPOSE_EMAIL` | `0` | Set `1` to return unmasked Google account emails in `/v1/quota` and `/v1/accounts` |
 | `GEMINI_WEB_CONFIG_DIR` | OS default | `%APPDATA%\gemini-web-proxy` (Windows) / `~/.config/gemini-web-proxy` (Unix) |
 | `GEMINI_WEB_INSTALL_DIR` | OS default | `%LOCALAPPDATA%\gemini-web-proxy` (Windows) / `~/.local/share/gemini-web-proxy` (Unix) |
 | `GEMINI_WEB_CHROME_PATH` | _(auto)_ | Custom Chromium/Chrome binary path |

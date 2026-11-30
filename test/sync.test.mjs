@@ -60,11 +60,13 @@ test('buildOpenCodeConfigPatch preserves unrelated providers and configures gemi
     assert.equal(dryPatch.nextConfig.mcp['gemini-web-media'].enabled, true);
 
     const applied = applyOpenCodeSync({ config, catalog, includeMcp: true, dryRun: false });
-    assert.equal(applied.exposedModels.length, 7);
+    assert.equal(applied.exposedModels.length, 3);
     assert.equal(existsSync(`${ocPath}.bak`), true);
     assert.equal(existsSync(authPath), true);
 
     const writtenOc = JSON.parse(readFileSync(ocPath, 'utf8'));
+    assert.deepEqual(Object.keys(writtenOc.provider['gemini-web'].models['gemini-4-neon'].variants), ['low', 'medium', 'high']);
+    assert.equal(writtenOc.provider['gemini-web'].models['gemini-4-neon'].limit.context, 500000);
     const drift = configDrift(catalog, writtenOc, 'gemini-web');
     assert.equal(drift.changed, false);
 

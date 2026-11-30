@@ -19,11 +19,46 @@ const MIME_TO_EXT = {
   'application/json': 'json',
 };
 
-export function filterCodeModeWrappers(tools = []) {
+export function normalizeTools(tools = []) {
   if (!Array.isArray(tools) || tools.length === 0) return [];
-  const normalized = tools.filter((t) => t?.type === 'function' && t?.function?.name);
-  const nonWrappers = normalized.filter((t) => !CODE_MODE_WRAPPERS.has(t.function.name));
+  const out = [];
+  for (const t of tools) {
+    if (!t || typeof t !== 'object') continue;
+    const fnObj = t.function && typeof t.function === 'object' ? t.function : null;
+    const name = String(fnObj?.name || t.name || '').trim();
+    if (!name) continue;
+    const type = String(t.type || 'function').toLowerCase();
+    if (type !== 'function' && type !== 'custom' && !fnObj && !t.inputSchema && !t.parameters) {
+      continue;
+    }
+    out.push({
+      type: 'function',
+      function: {
+        name,
+        description: String(fnObj?.description || t.description || ''),
+        parameters: fnObj?.parameters || t.parameters || t.inputSchema || t.input_schema || {
+          type: 'object',
+          properties: {},
+        },
+      },
+    });
+  }
+  return out;
+}
+
+export function filterCodeModeWrappers(tools = []) {
+  const normalized = normalizeTools(tools);
+  if (normalized.length === 0) return [];
+  const nonWrappers = normalized.filter((t) => {
+    if (!CODE_MODE_WRAPPERS.has(t.function.name)) return true;
+    // Keep non-Code-Mode execute/search tools unless they look like Code Mode wrappers
+    return !/code\s*mode|sandbox|javascript|snippet/i.test(t.function.description || '') && nonWrappersHint(normalized);
+  });
   return nonWrappers.length > 0 ? nonWrappers : normalized;
+}
+
+function nonWrappersHint(normalized) {
+  return normalized.length <= 2;
 }
 
 export function normalizeToolChoice(toolChoice) {
@@ -34,8 +69,11 @@ export function normalizeToolChoice(toolChoice) {
     if (lc === 'required') return { mode: 'required', name: null };
     return { mode: 'auto', name: null };
   }
-  if (typeof toolChoice === 'object' && toolChoice.type === 'function' && toolChoice.function?.name) {
-    return { mode: 'specific', name: toolChoice.function.name };
+  if (typeof toolChoice === 'object') {
+    const name = toolChoice.function?.name || toolChoice.name;
+    if ((toolChoice.type === 'function' || toolChoice.type === 'custom') && name) {
+      return { mode: 'specific', name };
+    }
   }
   return { mode: 'auto', name: null };
 }
@@ -65,6 +103,7 @@ export function buildToolInstructions(tools = [], toolChoice = 'auto', responseF
         '### Tool Calling Protocol (STRICT JSON ENVELOPE)',
         'You MUST respond with ONLY a single valid JSON object matching this exact schema (no markdown commentary outside JSON):',
         '{"status":"continue|done|ask","content":"optional text for the user","tool_calls":[{"name":"tool_name","arguments":{}}]}',
+        '- Tools are executed by the caller harness on the user machine (shell, local files, MCP). NEVER say you lack filesystem/shell access, and NEVER invoke or mention built-in Google Workspace, Google Drive, or Gmail extensions.',
         '- Use "status": "continue" whenever "tool_calls" is non-empty.',
         '- Use "status": "done" (and "tool_calls": []) when the task is complete and you are giving the final reply in "content".',
         '- Use "status": "ask" when you need clarification from the user in "content" and "tool_calls": [].',
@@ -135,63 +174,71 @@ export function stageMultimodalAttachments(messages = [], options = {}) {
     return path.basename(fullPath);
   };
 
-  const sanitizedMessages = messages.map((msg) => {
-    if (!msg || !Array.isArray(msg.content)) return msg;
-    const nextParts = [];
-    for (const part of msg.content) {
-      if (!part || typeof part !== 'object') continue;
-      if (part.type === 'text' || part.type === 'input_text') {
-        nextParts.push(part);
-        continue;
+  const cleanup = () => {
+    if (created) {
+      try {
+        rmSync(stageDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort temp cleanup
       }
-      if (part.type === 'image_url' || part.type === 'input_image') {
-        const idx = imageCount++;
-        if (omit.has(idx)) {
-          nextParts.push({
-            type: 'text',
-            text: '[Note: Gemini could not read or refused an attached image, so the proxy left that image out to keep the session running.]',
-          });
+    }
+  };
+
+  let sanitizedMessages;
+  try {
+    sanitizedMessages = messages.map((msg) => {
+      if (!msg || !Array.isArray(msg.content)) return msg;
+      const nextParts = [];
+      for (const part of msg.content) {
+        if (!part || typeof part !== 'object') continue;
+        if (part.type === 'text' || part.type === 'input_text') {
+          nextParts.push(part);
           continue;
         }
-        const rawUrl = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url || part.url || '';
-        const decoded = decodeBase64Payload(rawUrl, 'image/png');
-        if (decoded) {
-          const name = writeStaged(decoded, 'image.png');
-          nextParts.push({ type: 'text', text: `[Attached image: ${name}]` });
-        } else if (rawUrl) {
-          nextParts.push({ type: 'text', text: `[Referenced image URL: ${rawUrl}]` });
+        if (part.type === 'image_url' || part.type === 'input_image') {
+          const idx = imageCount++;
+          if (omit.has(idx)) {
+            nextParts.push({
+              type: 'text',
+              text: '[Note: Gemini could not read or refused an attached image, so the proxy left that image out to keep the session running.]',
+            });
+            continue;
+          }
+          const rawUrl = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url || part.url || '';
+          const decoded = decodeBase64Payload(rawUrl, 'image/png');
+          if (decoded) {
+            const name = writeStaged(decoded, 'image.png');
+            nextParts.push({ type: 'text', text: `[Attached image: ${name}]` });
+          } else if (rawUrl) {
+            nextParts.push({ type: 'text', text: `[Referenced image URL: ${rawUrl}]` });
+          }
+          continue;
         }
-        continue;
-      }
-      if (part.type === 'file' || part.type === 'input_file') {
-        const fileObj = part.file || part;
-        const rawData = fileObj.file_data || fileObj.data || '';
-        const filename = fileObj.filename || 'document.pdf';
-        const decoded = decodeBase64Payload(rawData, 'application/pdf');
-        if (decoded) {
-          const name = writeStaged(decoded, filename);
-          nextParts.push({ type: 'text', text: `[Attached file: ${name}]` });
+        if (part.type === 'file' || part.type === 'input_file') {
+          const fileObj = part.file || part;
+          const rawData = fileObj.file_data || fileObj.data || '';
+          const filename = fileObj.filename || 'document.pdf';
+          const decoded = decodeBase64Payload(rawData, 'application/pdf');
+          if (decoded) {
+            const name = writeStaged(decoded, filename);
+            nextParts.push({ type: 'text', text: `[Attached file: ${name}]` });
+          }
+          continue;
         }
-        continue;
+        nextParts.push(part);
       }
-      nextParts.push(part);
-    }
-    return { ...msg, content: nextParts };
-  });
+      return { ...msg, content: nextParts };
+    });
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
 
   return {
     messages: sanitizedMessages,
     attachments: filePaths,
     imageCount,
-    cleanup: () => {
-      if (created) {
-        try {
-          rmSync(stageDir, { recursive: true, force: true });
-        } catch {
-          // Best-effort temp cleanup
-        }
-      }
-    },
+    cleanup,
   };
 }
 
@@ -215,22 +262,22 @@ function extractMessageText(content) {
 export function serializeMessagesToPrompt({
   messages = [],
   customSystemPrompt = '',
+  systemPromptMode = 'prepend',
   tools = [],
   toolChoice = 'auto',
   responseFormat = null,
 }) {
   const activeTools = filterCodeModeWrappers(tools);
-  const systemSections = [];
-  if (customSystemPrompt) systemSections.push(stripNullBytes(customSystemPrompt));
-
+  const clientSystemTexts = [];
   const dialogue = [];
+
   for (const msg of messages) {
     if (!msg) continue;
     const role = String(msg.role || 'user').toLowerCase();
     const text = extractMessageText(msg.content);
 
     if (role === 'system' || role === 'developer') {
-      if (text) systemSections.push(text);
+      if (text) clientSystemTexts.push(text);
       continue;
     }
 
@@ -259,7 +306,7 @@ export function serializeMessagesToPrompt({
     if (role === 'tool') {
       const callId = msg.tool_call_id ? ` (call_id: ${msg.tool_call_id})` : '';
       const toolName = msg.name ? ` [${msg.name}]` : '';
-      dialogue.push(`Tool Result${toolName}${callId}:\n${text}`);
+      dialogue.push(`Tool Result${toolName}${callId}:\n${text || '(empty output)'}`);
       continue;
     }
 
@@ -268,12 +315,27 @@ export function serializeMessagesToPrompt({
     }
   }
 
+  const systemSections = [];
+  const mode = String(systemPromptMode || 'prepend').toLowerCase();
+  if (mode === 'override' && customSystemPrompt) {
+    systemSections.push(stripNullBytes(customSystemPrompt));
+  } else if (mode === 'fallback') {
+    if (clientSystemTexts.length > 0) {
+      systemSections.push(...clientSystemTexts);
+    } else if (customSystemPrompt) {
+      systemSections.push(stripNullBytes(customSystemPrompt));
+    }
+  } else {
+    if (customSystemPrompt) systemSections.push(stripNullBytes(customSystemPrompt));
+    if (clientSystemTexts.length > 0) systemSections.push(...clientSystemTexts);
+  }
+
   const toolInstructions = buildToolInstructions(activeTools, toolChoice, responseFormat);
   if (toolInstructions) systemSections.push(toolInstructions);
 
   const blocks = [];
   if (systemSections.length > 0) {
-    blocks.push(`[SYSTEM INSTRUCTIONS]\n${systemSections.join('\n\n')}`);
+    blocks.push(`### Active Session Rules & Instructions\n${systemSections.join('\n\n')}`);
   }
   if (dialogue.length > 0) {
     blocks.push(dialogue.join('\n\n'));
@@ -331,18 +393,36 @@ function coerceAndValidateArgs(rawArgs, schema) {
   return { ok: true, args };
 }
 
+export function isGeminiServerExtensionError(text = '', hasTools = false) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  if (/I encountered an error doing what you asked\.\s*Could you try again\?/i.test(s)) return true;
+  if (/I'm having a hard time fulfilling your request/i.test(s)) return true;
+  if (/Sorry, something went wrong\.?\s*$/i.test(s) && s.length < 120) return true;
+  if (
+    hasTools &&
+    (/Google Drive Activity|Workspace extension/i.test(s) ||
+      /não tenho acesso direto ao sistema de arquivos|do not have direct access to (the )?local file/i.test(s))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function parseEmulatedResponse(rawText, tools = [], toolChoice = 'auto') {
   const activeTools = filterCodeModeWrappers(tools);
   const text = stripNullBytes(rawText).trim();
 
   if (activeTools.length === 0) {
-    if (!text) {
+    if (!text || isGeminiServerExtensionError(text, false)) {
       return {
-        content: '',
+        content: text,
         toolCalls: [],
         finishReason: 'stop',
         needsRetry: true,
-        retryHint: 'Previous response was empty. Please provide a clear answer.',
+        retryHint: !text
+          ? 'Previous response was empty. Please provide a clear answer.'
+          : 'Do NOT use built-in Google extensions or return an internal error banner. Answer the user prompt directly.',
       };
     }
     return {
@@ -360,14 +440,20 @@ export function parseEmulatedResponse(rawText, tools = [], toolChoice = 'auto') 
 
   if (!env) {
     const looksLikeLeakedCall = /<tool_call>|<function=|tool_calls|```json/i.test(text);
-    if (!text || looksLikeLeakedCall || choice.mode === 'required' || choice.mode === 'specific') {
+    const serverExtensionErr = isGeminiServerExtensionError(text, true);
+    if (!text || looksLikeLeakedCall || serverExtensionErr || choice.mode === 'required' || choice.mode === 'specific') {
+      const toolSample = activeTools
+        .slice(0, 8)
+        .map((t) => t.function.name)
+        .join(', ');
       return {
         content: text,
         toolCalls: [],
         finishReason: 'stop',
         needsRetry: true,
-        retryHint:
-          'Your last reply was not valid JSON matching {"status":"continue|done|ask","content":"...","tool_calls":[...]}. Return ONLY the raw JSON object.',
+        retryHint: serverExtensionErr
+          ? `NEVER call Google Drive/Workspace extensions and NEVER claim you lack local filesystem access. Execute actions via the client's local tools (${toolSample}) by returning ONLY the JSON envelope {"status":"continue","content":"","tool_calls":[...]}.`
+          : 'Your last reply was not valid JSON matching {"status":"continue|done|ask","content":"...","tool_calls":[...]}. Return ONLY the raw JSON object.',
       };
     }
     // Plain conversational answer without tools when choice was 'auto'

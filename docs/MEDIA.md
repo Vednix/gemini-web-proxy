@@ -7,7 +7,7 @@
 ## Image Generation & Editing
 
 ### `GET /v1/images/models`
-Returns unlocked image capabilities and supported aspect ratios (`1:1`, `16:9`, `9:16`, `4:3`, `3:4`).
+Returns unlocked image capabilities (`gemini-image`, plus aliases `nano-banana`, `nano-banana-2`, `nano-banana-pro`, `imagen-3`, `gpt-image-1`, `dall-e-3`) in both OpenAI `data` and structured `generation` / `edit` catalog sections with explicit `controls` (`aspect_ratio`, `size`, `response_format`, `model`, `image`).
 
 ### `POST /v1/images/generations`
 Request JSON:
@@ -90,20 +90,21 @@ Example HTTP `400` response body on an NSFW image refusal:
 
 ## MCP Media Server (`gemini-web-mcp`)
 
-The MCP server runs on your **client/agent workstation** and writes generated files locally on that machine (`output_path` or `<output_dir>/gemini-*.ext`, default `generated-media/`) — the `gemini-web-proxy` server stays purely stateless.
+The MCP server runs on your **client/agent workstation** over `stdio` JSON-RPC 2.0 and is **stateless on disk by default**: `generate_image` and `edit_image` return MCP `image` base64 content blocks in memory (`saved_to: null`) and only write files to disk when you explicitly pass `output_path`, `output_dir`, or set `GEMINI_WEB_MCP_OUTPUT_DIR` — the `gemini-web-proxy` HTTP server itself remains 100% stateless on disk.
 
 Run directly over `stdio` (set `GEMINI_WEB_MCP_BASE_URL` / `GEMINI_WEB_MCP_API_KEY` when targeting a remote proxy):
 ```bash
 node src/mcp-media.mjs
 ```
 
-Print Codex CLI snippet:
+Print Codex CLI snippet (`config.toml` with `tool_timeout_sec = 300`):
 ```bash
 node src/mcp-media.mjs --codex-config
 ```
 
 Available MCP tools:
-1. `list_media_capabilities` — returns unlocked image/video models, aspect ratios, account tier, and live 5h/weekly `quota`.
-2. `generate_image` — `prompt`, optional `aspect_ratio`, `size`, `model`, `output_path`, `output_dir`.
-3. `edit_image` — `prompt`, `image_path` or `image_base64`, `aspect_ratio`, `output_path`, `output_dir`.
-4. `generate_video` — `prompt`, `aspect_ratio` (`16:9` / `9:16`), optional `image_path`, `output_path`, `output_dir`.
+1. `list_image_models` — returns `GET /v1/images/models` (`generation` + `edit` controls, aliases, and defaults).
+2. `list_media_capabilities` — returns unlocked image/video models, aspect ratios, account tier, and live 5h/weekly `quota`.
+3. `generate_image` — `prompt`, optional `aspect_ratio`, `size`, `model`, `output_path`, `output_dir`.
+4. `edit_image` — `prompt`, `image` / `image_path` or `image_base64`, `aspect_ratio`, `output_path`, `output_dir`.
+5. `generate_video` — `prompt`, `aspect_ratio` (`16:9` / `9:16`), optional `image_path`, `output_path`, `output_dir`.

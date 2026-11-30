@@ -17,7 +17,7 @@ import { loadConfig, parseCliOverrides, readJsonSafe } from './lib/config.mjs';
 import { writeSecretFile, writeSecretJson } from './lib/env.mjs';
 import { fetchAccountStatus, fetchGoogleAccountIdentity } from './lib/http.mjs';
 import { configDrift, describeDrift, resolveVisibleModels } from './lib/model-filter.mjs';
-import { parseAccountModels } from './lib/models.mjs';
+import { normalizeCatalogModels, parseAccountModels } from './lib/models.mjs';
 import { findInstalledPortableChrome } from './lib/portable-chrome.mjs';
 import { buildReport } from './lib/report.mjs';
 import { createTui } from './lib/tui.mjs';
@@ -92,7 +92,7 @@ async function main() {
   const portableChrome = findInstalledPortableChrome(config.configDir);
   const chromeExe = findChromeExecutable(config.chromePath, config.configDir);
   const session = readJsonSafe(config.sessionFile);
-  const cachedCatalog = readJsonSafe(config.modelsCacheFile);
+  const cachedCatalog = normalizeCatalogModels(readJsonSafe(config.modelsCacheFile));
   const openCodeConfig = readJsonSafe(config.openCodeConfigPath);
 
   let liveTier = cachedCatalog?.tier || null;

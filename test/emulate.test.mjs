@@ -3,6 +3,8 @@ import { existsSync } from 'node:fs';
 import test from 'node:test';
 import {
   filterCodeModeWrappers,
+  isGeminiServerExtensionError,
+  normalizeTools,
   parseEmulatedResponse,
   serializeMessagesToPrompt,
   stageMultimodalAttachments,
@@ -123,4 +125,56 @@ test('stageMultimodalAttachments decodes base64 images/files and cleans up temp 
   assert.equal(existsSync(staged.attachments[0]), true);
   staged.cleanup();
   assert.equal(existsSync(staged.attachments[0]), false);
+});
+
+test('normalizeTools supports Codex custom & flattened tools, anti-extension retries, and prompt modes', () => {
+  const codexTools = normalizeTools([
+    { type: 'custom', name: 'exec_command', description: 'Run shell', input_schema: { type: 'object' } },
+    { type: 'function', name: 'mcp__cua_repl__js', parameters: { type: 'object', properties: {} } },
+  ]);
+  assert.deepEqual(
+    codexTools.map((t) => t.function.name),
+    ['exec_command', 'mcp__cua_repl__js'],
+  );
+
+  assert.equal(isGeminiServerExtensionError('I encountered an error doing what you asked. Could you try again?', true), true);
+  const extErrParsed = parseEmulatedResponse(
+    'I encountered an error doing what you asked. Could you try again?',
+    codexTools,
+    'auto',
+  );
+  assert.equal(extErrParsed.needsRetry, true);
+  assert.match(extErrParsed.retryHint, /exec_command/);
+
+  const prepended = serializeMessagesToPrompt({
+    customSystemPrompt: 'PROXY_RULE',
+    systemPromptMode: 'prepend',
+    messages: [
+      { role: 'system', content: 'CLIENT_RULE' },
+      { role: 'user', content: 'Hi' },
+    ],
+  });
+  assert.ok(prepended.prompt.indexOf('PROXY_RULE') < prepended.prompt.indexOf('CLIENT_RULE'));
+
+  const fallbackWithClient = serializeMessagesToPrompt({
+    customSystemPrompt: 'PROXY_RULE',
+    systemPromptMode: 'fallback',
+    messages: [
+      { role: 'system', content: 'CLIENT_RULE' },
+      { role: 'user', content: 'Hi' },
+    ],
+  });
+  assert.doesNotMatch(fallbackWithClient.prompt, /PROXY_RULE/);
+  assert.match(fallbackWithClient.prompt, /CLIENT_RULE/);
+
+  const overridden = serializeMessagesToPrompt({
+    customSystemPrompt: 'PROXY_RULE',
+    systemPromptMode: 'override',
+    messages: [
+      { role: 'system', content: 'CLIENT_RULE' },
+      { role: 'user', content: 'Hi' },
+    ],
+  });
+  assert.match(overridden.prompt, /PROXY_RULE/);
+  assert.doesNotMatch(overridden.prompt, /CLIENT_RULE/);
 });
