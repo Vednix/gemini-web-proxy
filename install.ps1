@@ -328,6 +328,12 @@ function Set-Autostart([bool]$AskQuestions, [bool]$WasInstalled) {
 }
 
 function Start-Proxy {
+  $cmdLine = "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`""
+  try {
+    $startup = New-CimInstance -ClientOnly -ClassName Win32_ProcessStartup -Property @{ ShowWindow = [uint16]0 }
+    $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmdLine; ProcessStartupInformation = $startup }
+    if ($res -and $res.ReturnValue -eq 0) { return }
+  } catch {}
   Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', "`"$Launcher`"")
 }
 
@@ -868,7 +874,7 @@ function Show-Menu {
       $freshSource = Get-Source $true
       $freshInstaller = Join-Path $freshSource 'install.ps1'
       if (Test-Path $freshInstaller) {
-        Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$freshInstaller`"", '-Update') -NoNewWindow -Wait -PassThru | Out-Null
+        & $freshInstaller -Update
       } else {
         Install-All $false $false $true
       }
@@ -878,7 +884,7 @@ function Show-Menu {
       Read-Host '  Press Enter to open the updated menu' | Out-Null
       $reloaded = Join-Path $InstallDir 'install.ps1'
       if (Test-Path $reloaded) {
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $reloaded
+        & $reloaded
         $script:MenuDone = $true; $script:Quit = $true; return
       }
     }
