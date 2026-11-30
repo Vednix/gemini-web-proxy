@@ -66,7 +66,9 @@ export function describePool(slots = []) {
       accountId: slot.accountId,
       email: session?.email || cat?.email || null,
       tier: cat?.tier || slot.usageTracker?.state?.tier || null,
-      authenticated: Boolean(session?.cookies?.length),
+      authenticated: Boolean(session?.cookies?.length) && !slot.signedOutAt,
+      // Google revoked the session while the proxy ran (Gemini shows "Sign in"): re-sign in via menu 3.
+      signedOut: Boolean(slot.signedOutAt),
       engineRunning: Boolean(slot.engine?.started),
       busy: Boolean(slot.engine?.activeTurn),
       inflight: Number(slot.inflight) || 0,
@@ -287,7 +289,10 @@ export class AccountPool {
       if (all.length === 1) {
         chosen = all[0];
       } else {
-        const authenticated = all.filter((s) => Boolean(readJsonSafe(s.config.sessionFile)?.cookies?.length));
+        // A slot Google signed out (seen live) keeps its session file until re-sign-in: skip it.
+        const authenticated = all.filter(
+          (s) => !s.signedOutAt && Boolean(readJsonSafe(s.config.sessionFile)?.cookies?.length),
+        );
         const pool = authenticated.length > 0 ? authenticated : all;
         const hasQuota = (s) => (s.catalogCache?.quota?.fiveHour?.remaining ?? 1) > 0;
         const healthy = pool.filter(hasQuota);
@@ -365,7 +370,8 @@ export class AccountPool {
       out.push({
         accountId: slot.accountId,
         email: maskEmail(session?.email || cat?.email || null),
-        authenticated: Boolean(session?.cookies?.length),
+        authenticated: Boolean(session?.cookies?.length) && !slot.signedOutAt,
+        signedOut: Boolean(slot.signedOutAt),
         sessionUpdatedAt: session?.updatedAt || null,
         tier: cat?.tier || usage.tier || null,
         engineRunning: Boolean(slot.engine?.started),

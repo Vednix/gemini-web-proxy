@@ -59,6 +59,19 @@ export function createNoResponseError(model, waitedMs) {
   return err;
 }
 
+/** Google signed the account out of Gemini (cookies revoked, e.g. after use on another device). */
+export function createSignedOutError(accountId = 'default') {
+  const err = new Error(
+    `Google signed account "${accountId}" out of Gemini Web (the page shows "Sign in"). ` +
+      'Sign in again: open the gemini-web-proxy menu and pick 3.',
+  );
+  err.code = 'session_signed_out';
+  err.errorCode = 'session_signed_out';
+  err.errorType = 'authentication_error';
+  err.statusCode = 401;
+  return err;
+}
+
 const PAGE_INTERCEPTOR_SCRIPT = `(() => {
   if (window.__geminiProxyInstalled) return;
   window.__geminiProxyInstalled = true;
@@ -673,6 +686,16 @@ class GeminiTab {
       this.log.warn(`Gemini tab reset failed (${err.message}); discarding the tab.`);
       await this.engine._discardTab(this).catch(() => {});
     }
+  }
+
+  /** True when Gemini shows its signed-out page (a "Sign in" link/button and no account). */
+  async _isSignedOut() {
+    return Boolean(
+      await this._eval(`(() => {
+        if (document.querySelector('a[href*="accounts.google.com/ServiceLogin"], a[href*="accounts.google.com/v3/signin"]')) return true;
+        return [...document.querySelectorAll('a, button')].some((el) => /^(sign in|fazer login|iniciar sesión)$/i.test((el.innerText || '').trim()));
+      })()`).catch(() => false),
+    );
   }
 
   async _readModeButtonText() {
@@ -1355,6 +1378,10 @@ class GeminiTab {
       try {
         await this._prepareConversation(conversationId, temporaryChat);
         let modelOk = await this._selectModelAndThinking(model);
+        if (!modelOk && (await this._isSignedOut())) {
+          // A signed-out page only offers "Auto": say so instead of "could not switch model".
+          throw createSignedOutError(this.engine.config?.accountId);
+        }
         if (!modelOk) {
           this.log.warn(`Gemini UI did not switch to ${model?.id}; reloading the tab and retrying once.`);
           await this._stopGeneration();

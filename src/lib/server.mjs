@@ -172,6 +172,19 @@ async function runTurnWithImageFallback({
       turn.slot = activeSlot;
       return turn;
     } catch (err) {
+      // Google signed this account out: stop routing to it and answer from another pooled account.
+      if (err?.code === 'session_signed_out' && !abortController.signal.aborted) {
+        activeSlot.signedOutAt = Date.now();
+        const alternate = pickStallAlternate(pool, activeSlot);
+        logger.warn(
+          `~ account "${activeSlot.accountId}" is signed out of Gemini (sign in again: menu 3)${alternate ? `; answering via account "${alternate.accountId}"` : ''}.`,
+        );
+        if (alternate) {
+          activeSlot = alternate;
+          continue;
+        }
+        throw err;
+      }
       // A stalled turn (prompt accepted, no reply) is retried exactly once on a freshly reloaded
       // tab: preferably on another pooled account (a degraded profile tends to stall repeatedly),
       // and on the configured fallback model when the stalled one differs from it (Neon -> Hydrogen).
@@ -235,6 +248,7 @@ function pickStallAlternate(pool, current) {
     (s) =>
       s !== current &&
       s.engine &&
+      !s.signedOutAt &&
       readJsonSafe(s.config?.sessionFile)?.cookies?.length > 0 &&
       (s.catalogCache?.quota?.fiveHour?.remaining ?? 1) > 0 &&
       slotLoad(s) < 1,
@@ -516,6 +530,7 @@ export function createProxyServer({
             accountId: a.accountId,
             tier: a.tier,
             authenticated: a.authenticated,
+            signedOut: a.signedOut || false,
             engineRunning: a.engineRunning,
             busy: a.busy,
             inflight: a.inflight,
