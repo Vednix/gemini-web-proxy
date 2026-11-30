@@ -252,7 +252,7 @@ def main():
         payload = {"model": "gemini-video", "prompt": args.prompt, "aspect_ratio": args.aspect_ratio}
         if args.image:
             payload["image"] = image_data_url(args.image)
-        body, headers = request_json(proxy, "/videos/generations", payload, timeout=600)
+        body, headers = request_json(proxy, "/videos/generations", payload, timeout=900)
         served = headers.get("X-Gemini-Served-Model") or (body.get("gemini_web") or {}).get("served_model")
         report(save_items(body.get("data") or [], args.output or "generated-videos", "video"), served, "video")
 

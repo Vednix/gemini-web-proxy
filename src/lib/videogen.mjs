@@ -6,6 +6,19 @@ import { mediaItem } from './imagegen.mjs';
 import { resolveModelRequest } from './models.mjs';
 import { classifyMediaRefusal } from './refusal.mjs';
 
+/** Gemini's interim Veo reply ("I'm generating your video... check back later"), EN/PT/ES. */
+export function isVideoPending(text = '') {
+  return /generating your video|creating your video|making your video|check back|come back later|a few minutes|gerar o seu v[ií]deo|gerando (o )?seu v[ií]deo|criando (o )?seu v[ií]deo|volte mais tarde|alguns minutos|generando tu v[ií]deo|unos minutos/i.test(
+    String(text || ''),
+  );
+}
+
+/** Media URLs that are videos (Veo downloads come from contribution.usercontent.google.com). */
+export function isVideoUrl(url = '') {
+  const u = String(url || '');
+  return /\.mp4(\?|$)|video|contribution\.usercontent\.google\.com\/download/i.test(u);
+}
+
 export function listVideoModels(catalog) {
   const enabled = catalog?.tools?.video?.enabled === true;
   return {
@@ -71,19 +84,29 @@ export async function generateVideo({ engine, catalog, body = {} }) {
   }
 
   try {
+    // Veo answers first with "generating your video, check back later" and later swaps that reply
+    // for the finished <video> inside the saved conversation, so the turn runs in a normal
+    // (non-temporary) chat that can be reopened (GEMINI_WEB_VIDEO_TEMP_CHAT=1 restores temporary).
     const turn = await engine.generateTurn({
       model,
       prompt,
       attachments,
       tool: 'video',
       aspectRatio,
-      temporaryChat: true,
-      timeoutMs: 420000,
+      temporaryChat: /^(1|on|true|yes)$/i.test(String(process.env.GEMINI_WEB_VIDEO_TEMP_CHAT || '')),
+      timeoutMs: 240000,
     });
 
-    const videoUrls = turn.mediaUrls || [];
+    let videoUrls = (turn.mediaUrls || []).filter(isVideoUrl);
+    let finalText = turn.text || '';
+    if (videoUrls.length === 0 && turn.cid && isVideoPending(finalText)) {
+      const waitMs = Number(process.env.GEMINI_WEB_VIDEO_WAIT_MS) > 0 ? Number(process.env.GEMINI_WEB_VIDEO_WAIT_MS) : 600000;
+      const waited = await engine.waitForConversationVideo(turn.cid, { timeoutMs: waitMs, isPending: isVideoPending });
+      videoUrls = waited.urls || [];
+      finalText = waited.text || finalText;
+    }
     if (videoUrls.length === 0) {
-      throw classifyMediaRefusal(turn.text, 'video');
+      throw classifyMediaRefusal(finalText, 'video');
     }
 
     // Kept in memory only: the proxy writes no media files (see mediaItem in imagegen.mjs).

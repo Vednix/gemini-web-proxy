@@ -97,3 +97,12 @@ test('a "tool call limit" claim from Gemini is retried when tools are active', (
   const enveloped = parseEmulatedResponse(JSON.stringify({ status: 'done', content: 'I reached the tool call limit.', tool_calls: [] }), tools);
   assert.equal(enveloped.needsRetry, true);
 });
+
+test('video helpers recognise the interim Veo reply and Veo download URLs', async () => {
+  const { isVideoPending, isVideoUrl } = await import('../src/lib/videogen.mjs');
+  assert.equal(isVideoPending("I'm generating your video. This can take a few minutes, so check back later."), true);
+  assert.equal(isVideoPending('Estou a gerar o seu vídeo. Isto pode demorar alguns minutos, por isso, volte mais tarde.'), true);
+  assert.equal(isVideoPending('I can\'t make that video because it goes against my guidelines.'), false);
+  assert.equal(isVideoUrl('https://contribution.usercontent.google.com/download?c=abc&filename=video.mp4'), true);
+  assert.equal(isVideoUrl('https://lh3.googleusercontent.com/abc=s2048'), false);
+});

@@ -405,6 +405,22 @@ export class BrowserEngine {
     return tab.fetchMediaBase64(urlStr);
   }
 
+  /**
+   * Veo is asynchronous: the first reply only says the video is being generated, and Gemini
+   * later replaces that reply (in the saved conversation) with the finished <video>. Reserve a
+   * tab, reopen the conversation and wait for the video URL.
+   */
+  async waitForConversationVideo(conversationId, options = {}) {
+    await this.ensureStarted();
+    const tab = await this._reserveTab();
+    try {
+      return await tab.enqueue(() => tab.waitForVideo(conversationId, options));
+    } finally {
+      tab.pending = Math.max(0, tab.pending - 1);
+      this._touchIdleTimer();
+    }
+  }
+
   async hibernate() {
     await this._teardown();
   }
@@ -1220,6 +1236,52 @@ class GeminiTab {
         });
       }
     }
+  }
+
+  /**
+   * Reopen a saved conversation until its last reply carries a <video> (Veo result).
+   * `isPending(text)` tells "still generating" apart from a final refusal/error reply.
+   */
+  async waitForVideo(conversationId, { timeoutMs = 600000, pollMs = 5000, reloadMs = 45000, isPending = () => true } = {}) {
+    const shortId = String(conversationId || '').replace(/^c_/, '');
+    if (!shortId) throw new Error('No conversation id to wait for the video in.');
+    const url = `https://gemini.google.com/app/${encodeURIComponent(shortId)}?hl=en`;
+    const startedAt = Date.now();
+    const deadline = startedAt + timeoutMs;
+    let lastLoad = 0;
+    let text = '';
+    while (Date.now() < deadline) {
+      if (Date.now() - lastLoad >= reloadMs) {
+        await this._navigateFresh(url, 30000).catch((err) => this.log.debug(`Reopening the video conversation failed: ${err.message}`));
+        lastLoad = Date.now();
+      }
+      const state = await this._eval(`(() => {
+        const replies = [...document.querySelectorAll('model-response')];
+        const last = replies[replies.length - 1];
+        if (!last) return null;
+        const urls = [...last.querySelectorAll('video, video source')]
+          .map((v) => v.currentSrc || v.src || v.getAttribute('src') || '')
+          .filter((u) => u.startsWith('https://'));
+        return { urls: [...new Set(urls)], text: (last.innerText || '').trim().slice(0, 600) };
+      })()`).catch(() => null);
+      if (state) {
+        text = state.text || text;
+        if (state.urls.length > 0) {
+          this.log.info(`Veo video ready after ${Math.round((Date.now() - startedAt) / 1000)}s of waiting.`);
+          return { urls: state.urls, text, conversationId };
+        }
+        if (state.text && !isPending(state.text)) {
+          return { urls: [], text: state.text, conversationId };
+        }
+      }
+      await sleep(pollMs);
+    }
+    const err = new Error(
+      `Veo did not deliver the video within ${Math.round(timeoutMs / 1000)}s (conversation ${shortId}); it may still appear in your Gemini history.`,
+    );
+    err.statusCode = 504;
+    err.errorCode = 'video_timeout';
+    throw err;
   }
 
   async runTurn(options = {}) {

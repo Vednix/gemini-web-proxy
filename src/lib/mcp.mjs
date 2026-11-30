@@ -99,7 +99,7 @@ export function proxyJsonRequest({
   method = 'GET',
   reqPath = '/health',
   body = null,
-  timeoutMs = 420000,
+  timeoutMs = 900000,
 }) {
   const targetUrl = resolveProxyUrl(baseUrl, host, port, reqPath);
   const client = targetUrl.protocol === 'https:' ? https : http;
