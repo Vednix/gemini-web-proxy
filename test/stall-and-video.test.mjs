@@ -118,3 +118,26 @@ test('generateVideo reports a full-capacity reply as a retryable 503', async () 
     (err) => err.statusCode === 503 && err.errorCode === 'gemini_capacity',
   );
 });
+
+test('a video turn that times out reopens the conversation and reports what Gemini actually said', async () => {
+  let reopened = null;
+  const engine = {
+    async generateTurn() {
+      const err = new Error('Gemini generation timed out after 120000ms');
+      err.errorCode = 'gemini_timeout';
+      err.conversationId = 'c_late';
+      throw err;
+    },
+    async waitForConversationVideo(cid, opts) {
+      reopened = cid;
+      const text = "I'm sorry, I'm experiencing unusually high traffic right now generating videos and am at full capacity.";
+      assert.equal(opts.isPending(text), false);
+      return { urls: [], text };
+    },
+  };
+  await assert.rejects(
+    generateVideo({ engine, catalog: { ...proCatalog(), tools: { video: { enabled: true } } }, body: { prompt: 'a lake' } }),
+    (err) => err.statusCode === 503 && err.errorCode === 'gemini_capacity',
+  );
+  assert.equal(reopened, 'c_late');
+});

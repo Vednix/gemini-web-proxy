@@ -1568,6 +1568,8 @@ class GeminiTab {
       try {
         result = await turnPromise;
       } catch (err) {
+        // Callers (video) can reopen the saved conversation to read a reply the live tab never showed.
+        if (latestCid && err && typeof err === 'object' && !err.conversationId) err.conversationId = latestCid;
         await this._recoverAfterFailure(err.code || err.errorCode || 'turn failed');
         throw err;
       }

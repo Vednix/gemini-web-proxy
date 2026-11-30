@@ -87,19 +87,29 @@ export async function generateVideo({ engine, catalog, body = {} }) {
     // Veo answers first with "generating your video, check back later" and later swaps that reply
     // for the finished <video> inside the saved conversation, so the turn runs in a normal
     // (non-temporary) chat that can be reopened (GEMINI_WEB_VIDEO_TEMP_CHAT=1 restores temporary).
-    const turn = await generateMediaTurn(engine, {
-      model,
-      prompt,
-      attachments,
-      tool: 'video',
-      aspectRatio,
-      temporaryChat: /^(1|on|true|yes)$/i.test(String(process.env.GEMINI_WEB_VIDEO_TEMP_CHAT || '')),
-      timeoutMs: 240000,
-    });
+    let turn;
+    let timedOut = false;
+    try {
+      turn = await generateMediaTurn(engine, {
+        model,
+        prompt,
+        attachments,
+        tool: 'video',
+        aspectRatio,
+        temporaryChat: /^(1|on|true|yes)$/i.test(String(process.env.GEMINI_WEB_VIDEO_TEMP_CHAT || '')),
+        timeoutMs: 120000,
+      });
+    } catch (err) {
+      // The live tab sometimes never renders Veo's reply ("at full capacity", "generating...")
+      // although the saved conversation has it (seen 2026-11-30): reopen it and read the result.
+      if (!err?.conversationId || !['gemini_timeout', 'gemini_no_response'].includes(err.errorCode || err.code)) throw err;
+      turn = { cid: err.conversationId, text: '', mediaUrls: [] };
+      timedOut = true;
+    }
 
     let videoUrls = (turn.mediaUrls || []).filter(isVideoUrl);
     let finalText = turn.text || '';
-    if (videoUrls.length === 0 && turn.cid && isVideoPending(finalText)) {
+    if (videoUrls.length === 0 && turn.cid && (timedOut || isVideoPending(finalText))) {
       const waitMs = Number(process.env.GEMINI_WEB_VIDEO_WAIT_MS) > 0 ? Number(process.env.GEMINI_WEB_VIDEO_WAIT_MS) : 600000;
       const waited = await engine.waitForConversationVideo(turn.cid, { timeoutMs: waitMs, isPending: isVideoPending });
       videoUrls = waited.urls || [];
