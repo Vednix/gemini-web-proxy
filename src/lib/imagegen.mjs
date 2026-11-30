@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isBlankImage } from './blank-image.mjs';
 import { resolveModelRequest } from './models.mjs';
 import { classifyMediaRefusal } from './refusal.mjs';
 
@@ -139,6 +140,34 @@ export function mediaItem(base64, mimeType, responseFormat = 'b64_json', extra =
   return { b64_json: base64, mime_type: mime, ...extra };
 }
 
+async function downloadFirstNonBlankImage(engine, imageUrls) {
+  let lastDownloadErr = null;
+  let sawBlank = false;
+  const keepRefused = process.env.GEMINI_WEB_IMAGE_KEEP_REFUSED === '1';
+
+  for (const url of imageUrls) {
+    try {
+      const downloaded = await downloadBestImage(engine, url);
+      if (!keepRefused && isBlankImage(downloaded.buffer) === true) {
+        sawBlank = true;
+        continue;
+      }
+      return downloaded;
+    } catch (err) {
+      lastDownloadErr = err;
+    }
+  }
+
+  if (sawBlank) {
+    const err = new Error('Gemini returned a blank or all-black image (refused or failed generation).');
+    err.statusCode = 400;
+    err.errorType = 'image_generation_user_error';
+    err.errorCode = 'content_policy_violation';
+    throw err;
+  }
+  throw lastDownloadErr || new Error('Failed to download generated image');
+}
+
 export function listImageModels(catalog) {
   const enabled = catalog?.tools?.image?.enabled !== false;
   return {
@@ -200,24 +229,12 @@ export async function generateImage({ engine, catalog, body = {} }) {
     throw classifyMediaRefusal(turn.text, 'image');
   }
 
-  const data = [];
-  let lastDownloadErr = null;
-  for (const url of imageUrls) {
-    try {
-      const downloaded = await downloadBestImage(engine, url);
-      data.push(
-        mediaItem(downloaded.base64, downloaded.mimeType, responseFormat, {
-          revised_prompt: turn.text || prompt,
-        }),
-      );
-      break;
-    } catch (err) {
-      lastDownloadErr = err;
-    }
-  }
-  if (data.length === 0) {
-    throw lastDownloadErr || new Error('Failed to download generated image');
-  }
+  const downloaded = await downloadFirstNonBlankImage(engine, imageUrls);
+  const data = [
+    mediaItem(downloaded.base64, downloaded.mimeType, responseFormat, {
+      revised_prompt: turn.text || prompt,
+    }),
+  ];
 
   return {
     created: Math.floor(Date.now() / 1000),
@@ -291,24 +308,12 @@ export async function editImage({ engine, catalog, fields = {}, files = [], body
       throw classifyMediaRefusal(turn.text, 'image');
     }
 
-    const data = [];
-    let lastDownloadErr = null;
-    for (const url of imageUrls) {
-      try {
-        const downloaded = await downloadBestImage(engine, url);
-        data.push(
-          mediaItem(downloaded.base64, downloaded.mimeType, responseFormat, {
-            revised_prompt: turn.text || prompt,
-          }),
-        );
-        break;
-      } catch (err) {
-        lastDownloadErr = err;
-      }
-    }
-    if (data.length === 0) {
-      throw lastDownloadErr || new Error('Failed to download edited image');
-    }
+    const downloaded = await downloadFirstNonBlankImage(engine, imageUrls);
+    const data = [
+      mediaItem(downloaded.base64, downloaded.mimeType, responseFormat, {
+        revised_prompt: turn.text || prompt,
+      }),
+    ];
 
     return {
       created: Math.floor(Date.now() / 1000),

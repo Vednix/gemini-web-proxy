@@ -2,7 +2,7 @@
 import { AccountPool } from './lib/account-pool.mjs';
 import { loadConfig, parseCliOverrides } from './lib/config.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
-import { createLogger } from './lib/log.mjs';
+import { createLogger, setLogLevel } from './lib/log.mjs';
 import { createProxyServer } from './lib/server.mjs';
 
 loadEnvFiles();
@@ -10,7 +10,11 @@ loadEnvFiles();
 async function main() {
   const cliOverrides = parseCliOverrides(process.argv.slice(2));
   const config = loadConfig(process.env, cliOverrides);
+  setLogLevel(config.logLevel);
   const logger = createLogger('proxy', config.debug);
+  if (config.logLevel === 'full' || config.debug) {
+    logger.warn('Full/debug logging is enabled; logs include message content in plain text.');
+  }
 
   const pool = new AccountPool(config, {
     logger: createLogger('account-pool', config.debug),
@@ -31,7 +35,7 @@ async function main() {
   const summary = await pool.listAccountsSummary();
   const names = summary.map((a) => `${a.accountId}(${a.tier || 'unverified'})`).join(', ');
   logger.info(
-    `gemini-web-proxy listening on http://${config.host}:${config.port} [accounts: ${names}]`,
+    `gemini-web-proxy listening on http://${config.host}:${config.port} [accounts: ${names}] [logLevel=${config.logLevel}]`,
   );
 
   let shuttingDown = false;

@@ -739,10 +739,13 @@ uninstall() {
 }
 
 show_logs() {
-  section "The end of the log"
+  section "Proxy log (last 40 lines)"
   note "$LOG_FILE"
+  level=$(env_get GEMINI_WEB_LOG_LEVEL)
+  [ -n "$level" ] || case "$(env_get GEMINI_WEB_LOG)" in 0|off|OFF|Off|false|no) level=off ;; esac
+  case "$level" in off|OFF|Off) note "log level Off: the proxy writes nothing" ;; errors|ERRORS|Errors) note "log level Errors only: the proxy writes problems and warnings only" ;; esac
   say ""
-  if [ -f "$LOG_FILE" ]; then
+  if [ -s "$LOG_FILE" ]; then
     tail -n 40 "$LOG_FILE" | sed -E \
       -e "/\[ERROR\]|[Ee]rror|[Ff]ailed|refused/s/^(\[[0-9TZ:.-]+\] )?(.*)\$/\1$C_RED\2$C_OFF/" \
       -e "s/^\[[0-9-]+T([0-9:]{8})[0-9.]*Z\] /$C_DIM\1$C_OFF /" -e 's/^/   /'
@@ -862,7 +865,7 @@ if [ "$INSTALLED" = 1 ] && [ "$ACTION" != update ] && [ "$ARGC" = 0 ] && [ "$TTY
     if autostart_on; then opt 8 "Stop starting it at boot"; else opt 8 "Start it automatically at boot"; fi
     section "Problems"
     opt 9 "Diagnose a problem & live quotas"
-    opt 10 "Show the end of the log"
+    opt 10 "Logs" "(view, log level, delete)"
     section "Maintenance"
     if [ "$UPDATE_STATE" = available ]; then
       printf '   %s11)%s Update to the latest version  %s %sa new version is available%s\n' "$C_VIOLET" "$C_OFF" "$(update_mark)" "$C_YELLOW" "$C_OFF"
@@ -906,7 +909,10 @@ if [ "$INSTALLED" = 1 ] && [ "$ACTION" != update ] && [ "$ARGC" = 0 ] && [ "$TTY
            set_autostart 1 && ok "enabled automatic start at boot"
          fi ;;
       9) run_doctor; show_details ;;
-      10) show_logs ;;
+      10) if [ -f "$INSTALL_DIR/src/log-settings.mjs" ]; then
+            set +e; node "$INSTALL_DIR/src/log-settings.mjs" --log-file "$LOG_FILE" </dev/tty; code=$?; set -e
+            if [ "$code" = 0 ]; then restart_checked; elif [ "$code" = 3 ]; then continue; fi
+          else show_logs; fi ;;
       11) MODE=update
          step "1/6" "Node.js & Browser"; ok "Node.js $(node -v)"
          break ;;
@@ -959,7 +965,7 @@ fi
 
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR" 2>/dev/null || true
-for item in src packaging docs package.json README.md CLAUDE.md LICENSE install.sh install.ps1; do
+for item in src scripts packaging docs package.json README.md CLAUDE.md LICENSE install.sh install.ps1; do
   [ -e "$SOURCE_DIR/$item" ] || continue
   rm -rf "${INSTALL_DIR:?}/$item"
   cp -R "$SOURCE_DIR/$item" "$INSTALL_DIR/$item"

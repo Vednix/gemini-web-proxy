@@ -201,10 +201,12 @@ Optional configuration can be stored in `<configDir>/env` (`%APPDATA%\gemini-web
 
 ## Further Reading
 
+- [Reference: Commands & Environment Variables](docs/REFERENCE.md)
 - [Models, Account Tiers & Quotas](docs/MODELS.md)
 - [Image, Video, MCP & Refusal Behavior](docs/MEDIA.md)
 - [Wire Protocol Specification](docs/PROTOCOL.md)
 - [Troubleshooting Guide](docs/TROUBLESHOOTING.md)
+- [Changelog](CHANGELOG.md)
 
 ## License
 

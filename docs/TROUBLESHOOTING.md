@@ -57,3 +57,8 @@ Always use `node src/login.mjs` rather than copying cookies manually from your d
 
 ## 8. Cross-OS `--import` Revoked by Google
 Google validates OS/network consistency for session cookies. Importing a Windows `session-bundle.json` onto a Linux VPS can trigger immediate server-side revocation (`Sign in`, empty `SNlM0e`). Always perform initial sign-in natively on the Linux server using desktop mode, MobaXterm (`--x11`), or `noVNC` (`--vnc`).
+
+## 9. Privacy Logs & Filing a Bug Report
+- By default (`GEMINI_WEB_LOG_LEVEL=standard`), logs record timestamps, model IDs, tool names, and byte/character counts **without** conversation text.
+- Use menu option `10) Logs` (or `node src/log-settings.mjs`) to view logs, switch levels (`standard` / `full` / `errors` / `off`), or delete `proxy.log`, `debug.log`, and `issue-report.md`.
+- Run `node src/doctor.mjs --report-only` (or answer **y** inside menu `9) Diagnose a problem`) to generate a privacy-scrubbed report safe to paste into GitHub issues.

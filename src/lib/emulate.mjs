@@ -108,10 +108,15 @@ function decodeBase64Payload(rawUrlOrData, explicitMime = '') {
   return null;
 }
 
-export function stageMultimodalAttachments(messages = []) {
+export function stageMultimodalAttachments(messages = [], options = {}) {
   const stageDir = path.join(os.tmpdir(), `gemini-web-proxy-${crypto.randomUUID()}`);
   const filePaths = [];
   let created = false;
+  const omit =
+    options?.omitImageIndices instanceof Set
+      ? options.omitImageIndices
+      : new Set(options?.omitImageIndices || []);
+  let imageCount = 0;
 
   const writeStaged = (decoded, suggestedName = '') => {
     if (!decoded || !decoded.buffer?.length) return null;
@@ -140,6 +145,14 @@ export function stageMultimodalAttachments(messages = []) {
         continue;
       }
       if (part.type === 'image_url' || part.type === 'input_image') {
+        const idx = imageCount++;
+        if (omit.has(idx)) {
+          nextParts.push({
+            type: 'text',
+            text: '[Note: Gemini could not read or refused an attached image, so the proxy left that image out to keep the session running.]',
+          });
+          continue;
+        }
         const rawUrl = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url || part.url || '';
         const decoded = decodeBase64Payload(rawUrl, 'image/png');
         if (decoded) {
@@ -169,6 +182,7 @@ export function stageMultimodalAttachments(messages = []) {
   return {
     messages: sanitizedMessages,
     attachments: filePaths,
+    imageCount,
     cleanup: () => {
       if (created) {
         try {

@@ -82,6 +82,28 @@ export function listConfiguredAccountIds(configDir) {
   return ids.length > 0 ? ids : ['default'];
 }
 
+export const LOG_LEVELS = ['standard', 'full', 'errors', 'off'];
+
+export function logLevelFrom(env = process.env) {
+  const level = String(env?.GEMINI_WEB_LOG_LEVEL ?? '').trim().toLowerCase();
+  if (LOG_LEVELS.includes(level)) return level;
+  if (/^(0|off|false|no)$/i.test(String(env?.GEMINI_WEB_LOG ?? '').trim())) return 'off';
+  if (/^(1|true|on|yes)$/i.test(String(env?.GEMINI_WEB_LOG_CONTENT ?? '').trim())) return 'full';
+  return 'standard';
+}
+
+function readConfiguredApiKey(env, fileConfig) {
+  if (env.GEMINI_WEB_API_KEY?.trim()) return env.GEMINI_WEB_API_KEY.trim();
+  if (env.GEMINI_WEB_API_KEY_FILE) {
+    try {
+      return readFileSync(expandHome(env.GEMINI_WEB_API_KEY_FILE), 'utf8').split(/\r?\n/)[0].trim() || '';
+    } catch (err) {
+      throw new Error(`GEMINI_WEB_API_KEY_FILE: ${err.message}`);
+    }
+  }
+  return String(fileConfig.apiKey ?? '');
+}
+
 export function loadConfig(env = process.env, overrides = {}) {
   const configDir = defaultConfigDir(env);
   const fileConfig = readJsonSafe(path.join(configDir, 'config.json'), {}) || {};
@@ -121,7 +143,9 @@ export function loadConfig(env = process.env, overrides = {}) {
     port: Number.isFinite(port) && port > 0 ? port : 3458,
     providerID: String(overrides.providerID ?? env.GEMINI_WEB_PROVIDER_ID ?? fileConfig.providerID ?? 'gemini-web'),
     providerName: String(env.GEMINI_WEB_PROVIDER_NAME ?? fileConfig.providerName ?? 'Gemini Web'),
-    apiKey: String(env.GEMINI_WEB_API_KEY ?? fileConfig.apiKey ?? ''),
+    apiKey: readConfiguredApiKey(env, fileConfig),
+    logLevel: logLevelFrom(env),
+    logContent: logLevelFrom(env) === 'full',
     sessionFile: path.resolve(
       expandHome((isDefault && (env.GEMINI_WEB_SESSION_FILE || fileConfig.sessionFile)) || scoped.sessionFile),
     ),

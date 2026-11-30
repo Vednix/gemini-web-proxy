@@ -10,16 +10,31 @@ const SETTINGS_SHOWN = [
   'GEMINI_WEB_BROWSER_IDLE_MS',
   'GEMINI_WEB_TEMP_CHAT',
   'GEMINI_WEB_HEADLESS',
+  'GEMINI_WEB_LOG_LEVEL',
+  'GEMINI_WEB_LOG',
+  'GEMINI_WEB_LOG_CONTENT',
+  'GEMINI_WEB_IMAGE_KEEP_REFUSED',
+  'GEMINI_WEB_MCP',
+  'GEMINI_WEB_PROVIDER_ID',
   'GEMINI_WEB_DEBUG',
 ];
 
 const SETTINGS_SET = [
   'GEMINI_WEB_API_KEY',
+  'GEMINI_WEB_API_KEY_FILE',
   'GEMINI_WEB_SYSTEM_PROMPT',
   'GEMINI_WEB_CONFIG_DIR',
   'GEMINI_WEB_CHROME_PATH',
   'GEMINI_WEB_SESSION_FILE',
 ];
+
+export function hideConversationText(line) {
+  return String(line ?? '')
+    .replace(/(<- tools: )(?!(?:[\w.-]+\(\d+ characters\)(?: \| |$))+$).*$/, '$1[conversation text hidden]')
+    .replace(/(• text: )".*$/, '$1[conversation text hidden]')
+    .replace(/(• prompt )".*$/, '$1[conversation text hidden]')
+    .replace(/(Reason:\s+).*$/, '$1[conversation text hidden]');
+}
 
 function escapeRegex(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -88,7 +103,7 @@ export function buildReport(facts, privateInfo = {}) {
     `**End of the log** (${(facts.log ?? []).length} lines)`,
     '',
     '```',
-    ...(facts.log?.length ? facts.log : ['(no log)']),
+    ...(facts.log?.length ? facts.log.map(hideConversationText) : ['(no log)']),
     '```',
     '',
     'Private data (email, IP addresses, API keys, cookies, home path, username) has been redacted.',

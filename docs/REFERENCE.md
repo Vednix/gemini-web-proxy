@@ -1,0 +1,62 @@
+# Reference — Commands, Endpoints & Environment Variables
+
+## CLI Commands
+
+| Command | Script | Purpose |
+| --- | --- | --- |
+| `gemini-web-proxy` | `install.sh` / Start menu | Open interactive control panel (`--status`, `--logs`, `--update`, `--uninstall`, `--public`) |
+| `gemini-web` | `src/proxy.mjs` | Start OpenAI HTTP proxy (`--account`, `--accounts`, `--strategy`, `--max-active-browsers`, `--port`, `--host`) |
+| `gemini-web-login` | `src/login.mjs` | Sign in natively (`Desktop`, `--x11`, `--vnc`, `--refresh`, `--status`, `--export`, `--import`) |
+| `gemini-web-accounts` | `src/accounts.mjs` | Interactive & scripted multi-account + RAM limit manager (`--interactive`, `--list`, `--add`, `--refresh`, `--remove`) |
+| `gemini-web-logs` | `src/log-settings.mjs` | View log tail, set `GEMINI_WEB_LOG_LEVEL`, or clear log files (`--status`, `--level`, `--clear`) |
+| `gemini-web-models` | `src/choose-models.mjs` | Interactive / CLI visibility filter (`--list`, `--select`, `--text`, `--images`, `--videos`, `--all`) |
+| `gemini-web-system-prompt` | `src/set-system-prompt.mjs` | Set global or per-model system prompt (`--list`, `--all`, `--model`, `--file`, `--remove`) |
+| `gemini-web-sync` | `src/sync.mjs` | Configure OpenCode (`--config`, `--base-url`, `--api-key`, `--default`, `--check`, `--remove`, `--no-mcp`) |
+| `gemini-web-doctor` | `src/doctor.mjs` | Diagnose Node, Chrome, cookies, quotas, RAM sizing & OpenCode drift (`--json`, `--report-only`, `--fix`) |
+| `gemini-web-preflight` | `src/preflight.mjs` | Check prerequisites (`--reach` checks HTTPS reachability without requiring login) |
+| `gemini-web-browser` | `src/browser.mjs` | Install/locate isolated Chrome for Testing (`--status`, `--install`, `--force`, `--path`) |
+| `gemini-web-mcp` | `src/mcp-media.mjs` | Run stdio MCP server for client-side image/video saving (`--codex-config`) |
+
+---
+
+## Live Diagnostics & System Prompt Testing
+
+```bash
+node src/doctor.mjs --report-only
+node scripts/check-system-prompt.mjs --runs 3
+```
+
+---
+
+## Environment Variables (`<configDir>/env`)
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `GEMINI_WEB_HOST` | `127.0.0.1` | Bind address (`127.0.0.1` local, `0.0.0.0` LAN / AI routers) |
+| `GEMINI_WEB_PORT` | `3458` | TCP listen port |
+| `GEMINI_WEB_API_KEY` | _(unset)_ | Bearer / `x-api-key` secret (auto `gw-...` with `--public`) |
+| `GEMINI_WEB_API_KEY_FILE` | _(unset)_ | Alternative path to read API key from first line |
+| `GEMINI_WEB_ACCOUNT` | `default` | Single active account profile ID |
+| `GEMINI_WEB_ACCOUNTS` | _(unset)_ | Comma-separated pool of accounts served on one port |
+| `GEMINI_WEB_ACCOUNT_STRATEGY` | `quota-aware` | Routing policy: `quota-aware`, `round-robin`, or `manual` |
+| `GEMINI_WEB_MAX_ACTIVE_BROWSERS` | `2` (or `1` on < 3.5 GB RAM) | Max concurrent warm Chromium instances across pool |
+| `GEMINI_WEB_BROWSER_IDLE_MS` | `600000` | Auto-hibernate idling browser after milliseconds (`0` disables) |
+| `GEMINI_WEB_LOG_LEVEL` | `standard` | `standard` (no message text), `full`, `errors`, or `off` |
+| `GEMINI_WEB_LOG_FILE` | _(unset)_ | Optional file path appended alongside stderr (`install.ps1` sets this automatically) |
+| `GEMINI_WEB_MODELS` | `all` | Text model filter (`all`, `fast`, `thinking`, `none`, or comma list) |
+| `GEMINI_WEB_IMAGE_MODELS` | `all` | Set `none` to hide `gemini-image` |
+| `GEMINI_WEB_VIDEO_MODELS` | `all` | Set `none` to hide `gemini-video` |
+| `GEMINI_WEB_IMAGE_KEEP_REFUSED` | `0` | Set `1` to bypass blank/all-black PNG refusal filtering |
+| `GEMINI_WEB_SYSTEM_PROMPT` | _(unset)_ | Default system prompt when client sends none (`\n` or `@file`) |
+| `GEMINI_WEB_SYSTEM_PROMPT_<MODEL>` | _(unset)_ | Model-specific system prompt override |
+| `GEMINI_WEB_MCP` | `on` | Set `off` to skip registering `gemini-web-media` during OpenCode sync |
+| `GEMINI_WEB_MCP_BASE_URL` | _(local)_ | Remote proxy `/v1` URL for `gemini-web-mcp` |
+| `GEMINI_WEB_MCP_API_KEY` | _(unset)_ | API key for remote `gemini-web-mcp` target |
+| `GEMINI_WEB_CONFIG_DIR` | OS default | `%APPDATA%\gemini-web-proxy` (Windows) / `~/.config/gemini-web-proxy` (Unix) |
+| `GEMINI_WEB_INSTALL_DIR` | OS default | `%LOCALAPPDATA%\gemini-web-proxy` (Windows) / `~/.local/share/gemini-web-proxy` (Unix) |
+| `GEMINI_WEB_CHROME_PATH` | _(auto)_ | Custom Chromium/Chrome binary path |
+| `GEMINI_WEB_HEADLESS` | `1` | Set `0` to launch Chrome visibly during proxy turns |
+| `GEMINI_WEB_TEMP_CHAT` | `1` | Set `0` to keep chats in Gemini Web sidebar history |
+| `GEMINI_WEB_NO_SANDBOX` | `0` | Set `1` to force `--no-sandbox` on Linux |
+| `GEMINI_WEB_TIMEOUT_MS` | `300000` | Per-turn timeout in ms |
+| `GEMINI_WEB_DEBUG` | `0` | Set `1` for debug logs and `debug.log` |

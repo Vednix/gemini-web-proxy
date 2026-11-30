@@ -442,10 +442,14 @@ function Show-Details {
 }
 
 function Show-Log {
-  Section 'The end of the log'
+  Section 'Proxy log (last 40 lines)'
   Dim $LogFile
+  $lvl = (Get-Setting 'GEMINI_WEB_LOG_LEVEL').ToLower()
+  if (-not $lvl -and (Get-Setting 'GEMINI_WEB_LOG') -match '^(0|off|false|no)$') { $lvl = 'off' }
+  if ($lvl -eq 'off') { Dim 'log level Off: the proxy writes nothing' }
+  elseif ($lvl -eq 'errors') { Dim 'log level Errors only: problems and warnings only' }
   Write-Host ''
-  if (Test-Path $LogFile) {
+  if ((Test-Path $LogFile) -and (Get-Item $LogFile).Length -gt 0) {
     Get-Content $LogFile -Tail 40 -Encoding UTF8 | ForEach-Object {
       $line = [string]$_
       $color = if ($line -match '(?i)\[ERROR\]|\b(error|failed|refused)\b') { 'Red' } elseif ($line -match '(?i)\[WARN\]|\b(warn|warning|retry)\b') { 'Yellow' } else { 'Gray' }
@@ -553,10 +557,13 @@ function Get-Source([bool]$ForceRemote = $false) {
   $script:TempDir = $temp
   $zip = Join-Path $temp 'code.zip'
   Dim 'downloading latest version...'
-  $url = "https://github.com/$RepoSlug/archive/refs/heads/$($script:RepoBranch).zip"
+  if ($env:GEMINI_WEB_REPO_ZIP) { Warn "downloading GEMINI_WEB_REPO_ZIP=$($env:GEMINI_WEB_REPO_ZIP) (clear with: Remove-Item Env:GEMINI_WEB_REPO_ZIP)" }
+  $url = if ($env:GEMINI_WEB_REPO_ZIP) { $env:GEMINI_WEB_REPO_ZIP } else { "https://github.com/$RepoSlug/archive/refs/heads/$($script:RepoBranch).zip" }
   $script:SourceCommit = $null
-  $latest = Get-LatestCommit
-  if ($latest) { $script:SourceCommit = $latest; $url = "https://github.com/$RepoSlug/archive/$latest.zip" }
+  if (-not $env:GEMINI_WEB_REPO_ZIP) {
+    $latest = Get-LatestCommit
+    if ($latest) { $script:SourceCommit = $latest; $url = "https://github.com/$RepoSlug/archive/$latest.zip" }
+  }
   Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
   Expand-Archive -Path $zip -DestinationPath $temp -Force
   $folder = Get-ChildItem -Path $temp -Directory | Select-Object -First 1
@@ -577,7 +584,7 @@ function Copy-Code([string]$Source) {
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
   $marker = Join-Path $InstallDir '.removing'
   if (Test-Path $marker) { Remove-Item $marker -Force }
-  foreach ($item in @('src', 'packaging', 'docs', 'package.json', 'README.md', 'CLAUDE.md', 'LICENSE', 'install.ps1', 'install.sh')) {
+  foreach ($item in @('src', 'scripts', 'packaging', 'docs', 'package.json', 'README.md', 'CLAUDE.md', 'LICENSE', 'install.ps1', 'install.sh')) {
     $from = Join-Path $Source $item
     if (-not (Test-Path $from)) { continue }
     $to = Join-Path $InstallDir $item
@@ -715,7 +722,7 @@ function Show-Menu {
   if ($autostart) { Option '8' 'Stop starting it at Windows sign-in' } else { Option '8' 'Start it automatically at Windows sign-in' }
   Section 'Problems'
   Option '9' 'Diagnose a problem & live quotas'
-  Option '10' 'Show the end of the log'
+  Option '10' 'Logs' '(view, log level, delete)'
   Section 'Maintenance'
   if ($script:UpdateState -eq 'available') {
     Write-Host '    11) ' -ForegroundColor Magenta -NoNewline; Write-Host 'Update to the latest version  ' -NoNewline
@@ -771,7 +778,14 @@ function Show-Menu {
         }
       }
     }
-    '10' { Show-Log }
+    '10' {
+      $logSettings = Join-Path $InstallDir 'src\log-settings.mjs'
+      if (Test-Path $logSettings) {
+        Write-Host ''
+        $p = Start-Process -FilePath $script:NodeExe -ArgumentList @("`"$logSettings`"", '--log-file', "`"$LogFile`"") -NoNewWindow -Wait -PassThru
+        if ($p.ExitCode -eq 0) { Restart-Proxy } elseif ($p.ExitCode -eq 3) { $script:SkipPause = $true }
+      } else { Show-Log }
+    }
     '11' { Install-All $false $false $true; $script:UpdateState = $null }
     '12' {
       $removeData = Confirm-Uninstall

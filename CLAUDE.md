@@ -16,13 +16,14 @@ This repository implements **`gemini-web-proxy`**, a zero-dependency Node.js (`>
    - OpenCode tool-calling runs via `src/lib/emulate.mjs` (`{"status":"continue|done|ask","content":"...","tool_calls":[...]}`) + `src/lib/lenient-json.mjs` + `src/lib/sanitize.mjs`.
    - When tools are active during SSE, buffer assistant JSON behind `: keepalive\n\n` while streaming `reasoning_content` live.
    - Never log, commit, or write raw cookies, `SNlM0e`, `SAPISIDHASH`, or user email addresses (`@gmail.com`) into repo files. Secrets live exclusively in `configDir` with mode `0600`.
+   - `GEMINI_WEB_LOG_LEVEL` defaults to `standard` (never log prompts, replies, or tool arguments unless explicitly `full`; `report.mjs` must strip conversation text from log excerpts).
    - `src/mcp-media.mjs` owns `stdout` for JSON-RPC 2.0; all logging must go to `stderr` (`src/lib/log.mjs`).
 
 ## File Map
 
-- Entrypoints: `src/proxy.mjs`, `src/login.mjs`, `src/accounts.mjs`, `src/browser.mjs`, `src/sync.mjs`, `src/doctor.mjs`, `src/preflight.mjs`, `src/choose-models.mjs`, `src/set-system-prompt.mjs`, `src/mcp-media.mjs`
-- Libraries (`src/lib/`): `env.mjs`, `load-env.mjs`, `config.mjs`, `log.mjs`, `http.mjs`, `proto.mjs`, `models.mjs`, `model-filter.mjs`, `cdp.mjs`, `portable-chrome.mjs`, `vnc-login.mjs`, `browser-signin.mjs`, `browser-engine.mjs`, `usage-tracker.mjs`, `account-pool.mjs`, `sanitize.mjs`, `lenient-json.mjs`, `system-prompt.mjs`, `emulate.mjs`, `refusal.mjs`, `imagegen.mjs`, `videogen.mjs`, `server.mjs`, `mcp.mjs`, `tui.mjs`, `report.mjs`
-- Tests: `test/*.test.mjs` (offline unit suite) and `test/smoke.mjs` (live end-to-end verification)
+- Entrypoints: `src/proxy.mjs`, `src/login.mjs`, `src/accounts.mjs`, `src/log-settings.mjs`, `src/browser.mjs`, `src/sync.mjs`, `src/doctor.mjs`, `src/preflight.mjs`, `src/choose-models.mjs`, `src/set-system-prompt.mjs`, `src/mcp-media.mjs`
+- Libraries (`src/lib/`): `env.mjs`, `load-env.mjs`, `config.mjs`, `log.mjs`, `http.mjs`, `proto.mjs`, `models.mjs`, `model-filter.mjs`, `cdp.mjs`, `portable-chrome.mjs`, `vnc-login.mjs`, `browser-signin.mjs`, `browser-engine.mjs`, `usage-tracker.mjs`, `account-pool.mjs`, `sanitize.mjs`, `lenient-json.mjs`, `system-prompt.mjs`, `emulate.mjs`, `refusal.mjs`, `blank-image.mjs`, `imagegen.mjs`, `videogen.mjs`, `server.mjs`, `mcp.mjs`, `tui.mjs`, `report.mjs`
+- Scripts & Tests: `scripts/check-system-prompt.mjs`, `test/*.test.mjs` (offline unit suite), and `test/smoke.mjs` (live end-to-end verification)
 
 ## Testing & Multi-Account Invariants
 

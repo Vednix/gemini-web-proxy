@@ -12,7 +12,7 @@ import {
   listImageModels,
   parseMultipartFormData,
 } from './imagegen.mjs';
-import { createLogger } from './log.mjs';
+import { createLogger, excerpt } from './log.mjs';
 import { filterModels, resolveVisibleModels } from './model-filter.mjs';
 import { resolveModelRequest, toOpenAIModelObject } from './models.mjs';
 import { estimatePromptTokens, estimateTextTokens } from './sanitize.mjs';
@@ -67,6 +67,94 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
     ...extraHeaders,
   });
   res.end(body);
+}
+
+const MAX_IMAGE_RETRIES = 2;
+
+function isRecoverableImageError(err) {
+  const status = Number(err?.statusCode);
+  if ([401, 403, 429].includes(status)) return false;
+  const msg = String(err?.message || '');
+  if (err?.name === 'AbortError' || /abort|sign-in|expired|quota|limit/i.test(msg)) return false;
+  return err?.isAttachmentError === true || /image|upload|attach|compos|png|jpeg|media|400|413|415|422/i.test(msg);
+}
+
+async function runTurnWithImageFallback({
+  body,
+  config,
+  resolvedModel,
+  customSystemPrompt,
+  slot,
+  abortController,
+  logger,
+  stagedState,
+  onDelta,
+}) {
+  const omitted = new Set();
+  for (;;) {
+    let answered = false;
+    const wrappedDelta = onDelta
+      ? (delta) => {
+          if (delta?.thinkingDelta || (!stagedState.hasTools && delta?.contentDelta)) {
+            answered = true;
+          }
+          onDelta(delta);
+        }
+      : null;
+
+    try {
+      const turn = await slot.engine.generateTurn({
+        model: resolvedModel,
+        prompt: stagedState.prompt,
+        attachments: stagedState.staged.attachments,
+        temporaryChat: config.temporaryChat,
+        signal: abortController.signal,
+        ...(wrappedDelta ? { onDelta: wrappedDelta } : {}),
+      });
+      return turn;
+    } catch (err) {
+      const canRetry =
+        !answered &&
+        omitted.size < MAX_IMAGE_RETRIES &&
+        stagedState.staged.imageCount > omitted.size &&
+        !abortController.signal.aborted &&
+        isRecoverableImageError(err);
+      if (!canRetry) throw err;
+
+      const dropIdx = stagedState.staged.imageCount - 1 - omitted.size;
+      omitted.add(dropIdx);
+      stagedState.staged.cleanup();
+      stagedState.staged = stageMultimodalAttachments(body.messages || [], { omitImageIndices: omitted });
+      const rebuilt = serializeMessagesToPrompt({
+        messages: stagedState.staged.messages,
+        customSystemPrompt,
+        tools: body.tools || [],
+        toolChoice: body.tool_choice || 'auto',
+        responseFormat: body.response_format || null,
+      });
+      stagedState.prompt = rebuilt.prompt;
+      stagedState.activeTools = rebuilt.activeTools;
+      stagedState.hasTools = rebuilt.activeTools.length > 0;
+      logger.warn(
+        `~ Gemini rejected attached image (${excerpt(err.message, 80, config.logContent)}); resending without newest image (${omitted.size} omitted, ${stagedState.staged.imageCount - omitted.size} remaining)`,
+      );
+    }
+  }
+}
+
+function logChatSummary(logger, config, modelLabel, accountId, parsed) {
+  if (parsed.toolCalls.length > 0) {
+    const toolSummary = parsed.toolCalls
+      .map((tc) =>
+        config.logContent
+          ? `${tc.function.name}(${excerpt(tc.function.arguments, 80, true)})`
+          : `${tc.function.name}(${String(tc.function.arguments || '').length} characters)`,
+      )
+      .join(' | ');
+    logger.info(`<- chat ${modelLabel} (${accountId}) • <- tools: ${toolSummary}`);
+  } else {
+    logger.info(`<- chat ${modelLabel} (${accountId}) • text: ${excerpt(parsed.content, 120, config.logContent)}`);
+  }
 }
 
 function sendError(res, err) {
@@ -395,6 +483,9 @@ export function createProxyServer({
         if (cleanModel) body.model = cleanModel;
         const catalog = await slot.getCatalog(true);
         try {
+          logger.info(
+            `-> image (${slot.accountId}) • ${body.aspect_ratio || body.size || '1:1'} • prompt ${excerpt(body.prompt, 100, config.logContent)}`,
+          );
           const out = await generateImage({ engine: slot.engine, catalog, body });
           slot.usageTracker.recordRequest({
             endpoint: '/v1/images/generations',
@@ -437,6 +528,9 @@ export function createProxyServer({
         if (cleanModel) params.model = cleanModel;
         const catalog = await slot.getCatalog(true);
         try {
+          logger.info(
+            `-> edit (${slot.accountId}) • prompt ${excerpt(params.prompt, 100, config.logContent)}`,
+          );
           const out = await editImage({
             engine: slot.engine,
             catalog,
@@ -475,6 +569,9 @@ export function createProxyServer({
         if (cleanModel) body.model = cleanModel;
         const catalog = await slot.getCatalog(true);
         try {
+          logger.info(
+            `-> video (${slot.accountId}) • ${body.aspect_ratio || '16:9'} • prompt ${excerpt(body.prompt, 100, config.logContent)}`,
+          );
           const out = await generateVideo({ engine: slot.engine, catalog, body });
           slot.usageTracker.recordRequest({
             endpoint: '/v1/videos/generations',
@@ -517,16 +614,19 @@ export function createProxyServer({
           if (!res.writableEnded) abortController.abort();
         });
 
-        const staged = stageMultimodalAttachments(body.messages || []);
+        const initialStaged = stageMultimodalAttachments(body.messages || []);
+        const stagedState = { staged: initialStaged, prompt: '', activeTools: [], hasTools: false };
         try {
-          const { prompt, activeTools } = serializeMessagesToPrompt({
-            messages: staged.messages,
+          const built = serializeMessagesToPrompt({
+            messages: stagedState.staged.messages,
             customSystemPrompt,
             tools: body.tools || [],
             toolChoice: body.tool_choice || 'auto',
             responseFormat: body.response_format || null,
           });
-          const hasTools = activeTools.length > 0;
+          stagedState.prompt = built.prompt;
+          stagedState.activeTools = built.activeTools;
+          stagedState.hasTools = built.activeTools.length > 0;
           const promptTokens = estimatePromptTokens(body.messages || []);
 
           if (stream) {
@@ -551,12 +651,15 @@ export function createProxyServer({
             }, 10000);
 
             try {
-              const turn1 = await slot.engine.generateTurn({
-                model: resolvedModel,
-                prompt,
-                attachments: staged.attachments,
-                temporaryChat: config.temporaryChat,
-                signal: abortController.signal,
+              const turn1 = await runTurnWithImageFallback({
+                body,
+                config,
+                resolvedModel,
+                customSystemPrompt,
+                slot,
+                abortController,
+                logger,
+                stagedState,
                 onDelta: ({ thinkingDelta, contentDelta }) => {
                   if (res.writableEnded) return;
                   if (thinkingDelta) {
@@ -568,7 +671,7 @@ export function createProxyServer({
                       choices: [{ index: 0, delta: { reasoning_content: thinkingDelta }, finish_reason: null }],
                     });
                   }
-                  if (!hasTools && contentDelta) {
+                  if (!stagedState.hasTools && contentDelta) {
                     writeSseChunk(res, {
                       id: completionId,
                       object: 'chat.completion.chunk',
@@ -582,15 +685,15 @@ export function createProxyServer({
 
               let finalText = turn1.text;
               let totalThoughts = turn1.thoughts || '';
-              let parsed = parseEmulatedResponse(finalText, activeTools, body.tool_choice);
+              let parsed = parseEmulatedResponse(finalText, stagedState.activeTools, body.tool_choice);
 
               if (parsed.needsRetry && !abortController.signal.aborted) {
                 logger.warn(`Retrying turn for ${modelLabel}: ${parsed.retryHint}`);
-                const retryPrompt = `${prompt}\n\n[CORRECTION REQUIRED]\n${parsed.retryHint}`;
+                const retryPrompt = `${stagedState.prompt}\n\n[CORRECTION REQUIRED]\n${parsed.retryHint}`;
                 const turn2 = await slot.engine.generateTurn({
                   model: resolvedModel,
                   prompt: retryPrompt,
-                  attachments: staged.attachments,
+                  attachments: stagedState.staged.attachments,
                   temporaryChat: config.temporaryChat,
                   signal: abortController.signal,
                   onDelta: ({ thinkingDelta, contentDelta }) => {
@@ -604,7 +707,7 @@ export function createProxyServer({
                         choices: [{ index: 0, delta: { reasoning_content: thinkingDelta }, finish_reason: null }],
                       });
                     }
-                    if (!hasTools && contentDelta && !turn1.text) {
+                    if (!stagedState.hasTools && contentDelta && !turn1.text) {
                       writeSseChunk(res, {
                         id: completionId,
                         object: 'chat.completion.chunk',
@@ -617,9 +720,10 @@ export function createProxyServer({
                 });
                 finalText = turn2.text;
                 totalThoughts += turn2.thoughts || '';
-                parsed = parseEmulatedResponse(finalText, activeTools, body.tool_choice);
+                parsed = parseEmulatedResponse(finalText, stagedState.activeTools, body.tool_choice);
               }
 
+              logChatSummary(logger, config, modelLabel, slot.accountId, parsed);
               const textToks = estimateTextTokens(finalText);
               const reasonToks = estimateTextTokens(totalThoughts);
               const completionTokens = textToks + reasonToks;
@@ -637,7 +741,7 @@ export function createProxyServer({
               scheduleQuotaRefresh(slot);
 
               if (!res.writableEnded) {
-                if (hasTools) {
+                if (stagedState.hasTools) {
                   if (parsed.content) {
                     writeSseChunk(res, {
                       id: completionId,
@@ -700,28 +804,32 @@ export function createProxyServer({
           }
 
           // Non-streaming completion
-          let turn = await slot.engine.generateTurn({
-            model: resolvedModel,
-            prompt,
-            attachments: staged.attachments,
-            temporaryChat: config.temporaryChat,
-            signal: abortController.signal,
+          let turn = await runTurnWithImageFallback({
+            body,
+            config,
+            resolvedModel,
+            customSystemPrompt,
+            slot,
+            abortController,
+            logger,
+            stagedState,
           });
-          let parsed = parseEmulatedResponse(turn.text, activeTools, body.tool_choice);
+          let parsed = parseEmulatedResponse(turn.text, stagedState.activeTools, body.tool_choice);
 
           if (parsed.needsRetry && !abortController.signal.aborted) {
             logger.warn(`Retrying non-streaming turn for ${modelLabel}: ${parsed.retryHint}`);
-            const retryPrompt = `${prompt}\n\n[CORRECTION REQUIRED]\n${parsed.retryHint}`;
+            const retryPrompt = `${stagedState.prompt}\n\n[CORRECTION REQUIRED]\n${parsed.retryHint}`;
             turn = await slot.engine.generateTurn({
               model: resolvedModel,
               prompt: retryPrompt,
-              attachments: staged.attachments,
+              attachments: stagedState.staged.attachments,
               temporaryChat: config.temporaryChat,
               signal: abortController.signal,
             });
-            parsed = parseEmulatedResponse(turn.text, activeTools, body.tool_choice);
+            parsed = parseEmulatedResponse(turn.text, stagedState.activeTools, body.tool_choice);
           }
 
+          logChatSummary(logger, config, modelLabel, slot.accountId, parsed);
           const textToks = estimateTextTokens(turn.text);
           const reasonToks = estimateTextTokens(turn.thoughts);
           const completionTokens = textToks + reasonToks;
@@ -776,7 +884,7 @@ export function createProxyServer({
           );
           return;
         } finally {
-          staged.cleanup();
+          stagedState.staged.cleanup();
         }
       }
 
@@ -784,7 +892,10 @@ export function createProxyServer({
         error: { message: `Unknown endpoint: ${method} ${pathname}`, type: 'invalid_request_error' },
       });
     } catch (err) {
-      logger.error(`${method} ${pathname} error:`, err);
+      const safeErrMsg = config?.logContent
+        ? err?.stack || err?.message
+        : String(err?.message || 'Internal proxy error').replace(/(Reason:\s+).*$/, '$1[conversation text hidden]');
+      logger.error(`${method} ${pathname} error: ${safeErrMsg}`);
       if (!res.headersSent) {
         sendError(res, err);
       } else if (!res.writableEnded) {
