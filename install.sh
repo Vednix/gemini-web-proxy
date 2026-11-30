@@ -847,6 +847,14 @@ menu_status() {
       else if (max > 1 && est > gb * 0.72) process.stdout.write(`RAM warning: max-active-browsers=${max} (~${est} GB est) is high for ${gb.toFixed(1)} GB RAM; adjust in option 4.`);
     ' "$(env_get GEMINI_WEB_ACCOUNTS)" "$(env_get GEMINI_WEB_MAX_ACTIVE_BROWSERS)" 2>/dev/null || true)
     [ -z "$ram_warn" ] || printf '   %s[!]%s %s%s%s\n' "$C_YELLOW" "$C_OFF" "$C_YELLOW" "$ram_warn" "$C_OFF"
+    # Accounts that stall repeatedly (aged profile): suggest a clean-profile re-sign-in.
+    degraded=$(node -e '
+      fetch(`http://127.0.0.1:${process.argv[1]}/health`, { signal: AbortSignal.timeout(2000) })
+        .then((r) => r.json())
+        .then((h) => process.stdout.write((h.accounts || []).filter((a) => a.degraded).map((a) => `${a.accountId} (${a.recentStalls} stalls in 30 min)`).join(", ")))
+        .catch(() => {});
+    ' "$port" 2>/dev/null || true)
+    [ -z "$degraded" ] || printf '   %s[!]%s %sStalling account(s): %s. Pick 3 and answer y to "Start from a clean browser profile?"%s\n' "$C_YELLOW" "$C_OFF" "$C_YELLOW" "$degraded" "$C_OFF"
   fi
 }
 
