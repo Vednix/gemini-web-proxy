@@ -30,6 +30,8 @@ OpenAI `size` mappings:
 Response is **stateless** on the proxy server (nothing is written to disk): it returns `b64_json` + `mime_type` by default, or an in-memory `data:<mime>;base64,...` `url` when `response_format: "url"` is requested.
 
 ### `POST /v1/images/edits`
+Video (`POST /v1/videos/generations`): Veo can answer "I'm generating your video... check back later" and deliver the MP4 later in the same conversation; the proxy waits for it (`GEMINI_WEB_VIDEO_WAIT_MS`, default 600000) and returns `video/mp4` (1280x720, ~10s, ~5 MB as `b64_json`). Video turns use a normal (saved) Gemini chat, so they appear in the account history. Expect `503 gemini_capacity` when Veo is at full capacity.
+
 `aspect_ratio` is applied through Gemini's "Aspect ratio" chip (verified 2026-11-30: `1:1` -> 1024x1024, `9:16` -> 768x1376). Images come back as JPEG (`image/jpeg`) regardless of the requested name. Responses carry `X-Gemini-Served-Model` (for example `Nano Banana 2.1`).
 
 Accepts either `multipart/form-data` (`image`, `prompt`, `size`) or JSON (`image` base64/data URL, `prompt`, `aspect_ratio`).
