@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findChromeExecutable } from './lib/browser-signin.mjs';
-import { loadConfig, parseCliOverrides, readJsonSafe } from './lib/config.mjs';
+import { evaluateHardwareSizing, loadConfig, parseCliOverrides, readJsonSafe } from './lib/config.mjs';
 import { writeSecretFile, writeSecretJson } from './lib/env.mjs';
 import { fetchAccountStatus, fetchGoogleAccountIdentity } from './lib/http.mjs';
 import { configDrift, describeDrift, resolveVisibleModels } from './lib/model-filter.mjs';
@@ -224,12 +224,18 @@ async function main() {
     'Set an API key in "Change who can use it"',
   );
 
-  const ramGb = os.totalmem() / 1073741824;
-  if (config.maxActiveBrowsers > 1 && ramGb < config.maxActiveBrowsers * 1.8) {
-    info(`RAM=${ramGb.toFixed(1)} GB with maxActiveBrowsers=${config.maxActiveBrowsers}; consider setting GEMINI_WEB_MAX_ACTIVE_BROWSERS=1`);
-  } else {
-    info(`Hardware: ${ramGb.toFixed(1)} GB RAM, ${os.cpus().length} vCPU, maxActiveBrowsers=${config.maxActiveBrowsers}`);
+  const sizing = evaluateHardwareSizing({
+    totalMemBytes: os.totalmem(),
+    maxActiveBrowsers: config.maxActiveBrowsers,
+    pooledCount: config.accountsList?.length || 1,
+  });
+  if (sizing.warning) {
+    say(`  ${ui.yellow('[!]')}  ${ui.yellow(sizing.warning)}`);
+    notes.push(sizing.warning);
   }
+  info(
+    `Hardware: ${sizing.ramGb} GB RAM, ${os.cpus().length} vCPU, maxActiveBrowsers=${config.maxActiveBrowsers} (rec <= ${sizing.recommendedMax}, est ~${sizing.estimatedActiveGb} GB active)`,
+  );
 
   if (openCodeConfig?.provider?.[config.providerID]) {
     check(!drift?.changed, 'OpenCode config matches unlocked models', drift?.summary || '', 'Run `node src/sync.mjs` or `doctor --fix`');

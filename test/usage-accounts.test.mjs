@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { AccountPool } from '../src/lib/account-pool.mjs';
-import { loadConfig, parseCliOverrides, resolveAccountConfig } from '../src/lib/config.mjs';
+import { evaluateHardwareSizing, loadConfig, parseCliOverrides, resolveAccountConfig } from '../src/lib/config.mjs';
 import { writeSecretJson } from '../src/lib/env.mjs';
 import { parseAccountModels } from '../src/lib/models.mjs';
 import { createProxyServer } from '../src/lib/server.mjs';
@@ -174,10 +174,13 @@ test('config & AccountPool support multi-account isolation, quota-aware selectio
   }
 });
 
-test('AccountPool.acquireSlot prefers idle accounts when maxActiveBrowsers > 1', async () => {
+test('AccountPool supports idle selection, warm stickiness when max=1, 0-quota avoidance, round-robin, manual, and evaluateHardwareSizing', async () => {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'gwp-pool-idle-'));
   try {
-    const config = loadConfig({ GEMINI_WEB_CONFIG_DIR: tmpDir }, parseCliOverrides(['--accounts', 'alpha,beta', '--max-active-browsers', '2']));
+    const config = loadConfig(
+      { GEMINI_WEB_CONFIG_DIR: tmpDir },
+      parseCliOverrides(['--accounts', 'alpha,beta', '--max-active-browsers', '2']),
+    );
     for (const [id, rem] of [['alpha', 400], ['beta', 2100]]) {
       const cfg = resolveAccountConfig(config, id);
       writeSecretJson(cfg.sessionFile, { cookies: [{ name: '__Secure-1PSID', value: id, domain: '.google.com' }] });
@@ -188,13 +191,61 @@ test('AccountPool.acquireSlot prefers idle accounts when maxActiveBrowsers > 1',
       engineFactory: () => ({ started: false, activeTurn: null, async close() {} }),
     });
     try {
-      // Simulate beta currently mid-turn; acquireSlot should pick idle alpha instead of queuing on beta
+      // 1. Simulate beta currently mid-turn; acquireSlot prefers idle alpha instead of queuing on beta
       pool.getSlot('beta').engine.activeTurn = { id: 'busy' };
       const picked = await pool.acquireSlot();
       assert.equal(picked.slot.accountId, 'alpha');
+
+      // 2. Round-robin skips 0-quota accounts
+      pool.getSlot('beta').engine.activeTurn = null;
+      pool.getSlot('beta').catalogCache.quota.fiveHour.remaining = 0;
+      const rrPool = new AccountPool(config, {
+        strategy: 'round-robin',
+        maxActiveBrowsers: 2,
+        engineFactory: () => ({ started: false, activeTurn: null, async close() {} }),
+      });
+      rrPool.getSlot('beta').catalogCache.quota.fiveHour.remaining = 0;
+      assert.equal((await rrPool.acquireSlot()).slot.accountId, 'alpha');
+      assert.equal((await rrPool.acquireSlot()).slot.accountId, 'alpha');
+      await rrPool.closeAll();
+
+      // 3. Single-browser warm stickiness: keeps warm idle alpha instead of thrashing browsers
+      const stickyPool = new AccountPool(config, {
+        strategy: 'quota-aware',
+        maxActiveBrowsers: 1,
+        engineFactory: () => ({ started: false, activeTurn: null, async close() {} }),
+      });
+      stickyPool.getSlot('alpha').engine.started = true;
+      assert.equal((await stickyPool.acquireSlot()).slot.accountId, 'alpha');
+      await stickyPool.closeAll();
+
+      // 4. Manual always keeps pool[0] unless explicitly overridden
+      const manualPool = new AccountPool(config, {
+        strategy: 'manual',
+        maxActiveBrowsers: 2,
+        engineFactory: () => ({ started: false, activeTurn: null, async close() {} }),
+      });
+      assert.equal((await manualPool.acquireSlot()).slot.accountId, 'alpha');
+      assert.equal((await manualPool.acquireSlot({ requestedAccount: 'beta' })).slot.accountId, 'beta');
+      await manualPool.closeAll();
     } finally {
       await pool.closeAll();
     }
+
+    // Hardware sizing assertions
+    const highEnd = evaluateHardwareSizing({ totalMemBytes: 64 * 1024 ** 3, maxActiveBrowsers: 3, pooledCount: 2 });
+    assert.equal(highEnd.recommendedMax, 8);
+    assert.equal(highEnd.level, 'ok');
+    assert.equal(highEnd.warning, null);
+
+    const lowEnd = evaluateHardwareSizing({ totalMemBytes: 1 * 1024 ** 3, maxActiveBrowsers: 1, pooledCount: 1 });
+    assert.equal(lowEnd.recommendedMax, 1);
+    assert.equal(lowEnd.level, 'critical');
+    assert.match(lowEnd.warning, /Low-end machine detected/i);
+
+    const over = evaluateHardwareSizing({ totalMemBytes: 4 * 1024 ** 3, maxActiveBrowsers: 4, pooledCount: 4 });
+    assert.equal(over.level, 'overallocated');
+    assert.match(over.warning, /exceeds safe headroom/i);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

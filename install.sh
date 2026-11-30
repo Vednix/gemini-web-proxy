@@ -835,6 +835,19 @@ menu_status() {
     norecord) row "Version" "${C_YELLOW}unknown: pick 11 to update once for GitHub version tracking${C_OFF}" ;;
     *) row "Version" "${C_DIM}could not check GitHub updates${C_OFF}" ;;
   esac
+  if have node; then
+    ram_warn=$(node -e '
+      const os = require("os");
+      const gb = os.totalmem() / 1073741824;
+      const accts = (process.argv[1] || "").split(",").map(s => s.trim()).filter(Boolean).length || 1;
+      const max = Math.max(1, Number(process.argv[2]) || (accts > 1 ? 2 : 1));
+      const est = +(0.07 + Math.min(max, accts) * 1.05).toFixed(1);
+      if (gb < 1.8) process.stdout.write(`Low-end machine detected (${gb.toFixed(1)} GB RAM): Chrome needs ~1 GB RAM (+ swap); even 1 browser may be unstable.`);
+      else if (gb < 2.6) process.stdout.write(`Limited RAM detected (${gb.toFixed(1)} GB RAM): keep max-active-browsers=1 and ensure >= 2 GB swap.`);
+      else if (max > 1 && est > gb * 0.72) process.stdout.write(`RAM warning: max-active-browsers=${max} (~${est} GB est) is high for ${gb.toFixed(1)} GB RAM; adjust in option 4.`);
+    ' "$(env_get GEMINI_WEB_ACCOUNTS)" "$(env_get GEMINI_WEB_MAX_ACTIVE_BROWSERS)" 2>/dev/null || true)
+    [ -z "$ram_warn" ] || printf '   %s[!]%s %s%s%s\n' "$C_YELLOW" "$C_OFF" "$C_YELLOW" "$ram_warn" "$C_OFF"
+  fi
 }
 
 control_proxy() {
@@ -1002,7 +1015,7 @@ fi
 
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR" 2>/dev/null || true
-for item in src scripts packaging docs package.json README.md CLAUDE.md LICENSE install.sh install.ps1; do
+for item in src scripts packaging docs package.json README.md AGENTS.md CLAUDE.md LICENSE install.sh install.ps1; do
   [ -e "$SOURCE_DIR/$item" ] || continue
   rm -rf "${INSTALL_DIR:?}/$item"
   cp -R "$SOURCE_DIR/$item" "$INSTALL_DIR/$item"
@@ -1018,8 +1031,18 @@ if [ "$MODE" = update ]; then settle_settings keep; else settle_settings ask; fi
 if is_loopback "$HOST"; then ok "this computer only: 127.0.0.1:$PORT"; else ok "network-accessible: $HOST:$PORT (API key protected)"; fi
 
 step "5/6" "Sign in to Google Gemini Web"
-if [ "$FORCE_LOGIN" = 1 ]; then sign_in force || warn "not signed in yet"
-else sign_in missing || warn "not signed in yet"; fi
+if [ "$FORCE_LOGIN" = 1 ]; then
+  sign_in force || warn "not signed in yet"
+elif [ "$TTY" = 1 ]; then
+  v_extra=""
+  [ "$MODE" = update ] && v_extra="$v_extra --update-mode"
+  [ "$FORCE_VNC" = 1 ] && v_extra="$v_extra --vnc"
+  [ "$FORCE_X11" = 1 ] && v_extra="$v_extra --x11"
+  set +e; node "$INSTALL_DIR/src/accounts.mjs" --verify-update $v_extra </dev/tty; vcode=$?; set -e
+  [ "$vcode" = 0 ] || warn "sign-in pending"
+else
+  sign_in missing || warn "not signed in yet"
+fi
 if summary=$(account_summary_text); then ok "signed in: $summary"; else warn "sign-in pending"; fi
 
 step "6/6" "Start"

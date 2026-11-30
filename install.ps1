@@ -644,7 +644,7 @@ function Copy-Code([string]$Source) {
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
   $marker = Join-Path $InstallDir '.removing'
   if (Test-Path $marker) { Remove-Item $marker -Force }
-  foreach ($item in @('src', 'scripts', 'packaging', 'docs', 'package.json', 'README.md', 'CLAUDE.md', 'LICENSE', 'install.ps1', 'install.sh')) {
+  foreach ($item in @('src', 'scripts', 'packaging', 'docs', 'package.json', 'README.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE', 'install.ps1', 'install.sh')) {
     $from = Join-Path $Source $item
     if (-not (Test-Path $from)) { continue }
     $to = Join-Path $InstallDir $item
@@ -689,20 +689,21 @@ function Install-All([bool]$AskQuestions, [bool]$ForceLogin, [bool]$IsUpdate = $
   Set-Settings $AskQuestions
   Resolve-PortConflict
   Step '5/6' 'Sign in to Google Gemini Web'
-  $summary = Get-AccountSummary
-  $verified = $false
-  if (-not $ForceLogin -and $summary) {
-    $vCode = Invoke-Node -Quiet -Arguments @((Join-Path $InstallDir 'src\login.mjs'), '--verify')
-    if ($vCode -eq 0) {
-      $summary = Get-AccountSummary
-      $verified = $true
-      Ok "signed in: $summary"
-    } else {
-      Warn 'saved session expired or could not verify - opening Chrome to sign in'
-    }
-  }
-  if ($ForceLogin -or -not $verified) {
+  if ($ForceLogin) {
     if ($Interactive) { Invoke-SignIn | Out-Null } else { Warn 'not signed in yet: run without -Yes to sign in' }
+  } else {
+    $acctVerify = Join-Path $InstallDir 'src\accounts.mjs'
+    $vArgs = @("`"$acctVerify`"", '--verify-update')
+    if ($IsUpdate -or -not $AskQuestions) { $vArgs += '--update-mode' }
+    if ($Interactive) {
+      $vp = Start-Process -FilePath $script:NodeExe -ArgumentList $vArgs -NoNewWindow -Wait -PassThru
+      if ($vp.ExitCode -ne 0) { Warn 'some account sessions still need sign-in (pick 3 or 4 in menu)' }
+    } else {
+      $vQuiet = @($acctVerify, '--verify-update')
+      if ($IsUpdate -or -not $AskQuestions) { $vQuiet += '--update-mode' }
+      $vc = Invoke-Node -Quiet -Arguments $vQuiet
+      if ($vc -ne 0) { Warn 'not signed in yet: run without -Yes to sign in' }
+    }
   }
   Step '6/6' 'Start'
   Invoke-Sync
@@ -793,6 +794,26 @@ function Show-Menu {
     'norecord' { Row 'Version' 'unknown: pick 11 to update once for GitHub version tracking' 'Yellow' }
     default { Row 'Version' 'could not check GitHub updates' 'DarkGray' }
   }
+  try {
+    $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+    if ($cs -and $cs.TotalPhysicalMemory) {
+      $ramGb = [math]::Round(($cs.TotalPhysicalMemory / 1GB), 1)
+      $maxRaw = Get-Setting 'GEMINI_WEB_MAX_ACTIVE_BROWSERS'
+      $acctsRaw = Get-Setting 'GEMINI_WEB_ACCOUNTS'
+      $poolCount = 1
+      if ($acctsRaw) { $poolCount = @($acctsRaw.Split(',') | Where-Object { $_.Trim() }).Count; if ($poolCount -lt 1) { $poolCount = 1 } }
+      $maxNum = 1
+      if ($maxRaw -and [int]::TryParse($maxRaw, [ref]$maxNum)) { if ($maxNum -lt 1) { $maxNum = 1 } } elseif ($poolCount -gt 1) { $maxNum = 2 }
+      $estGb = [math]::Round((0.07 + ([math]::Min($maxNum, $poolCount) * 1.05)), 1)
+      if ($ramGb -lt 1.8) {
+        Write-Host "   [!] Low-end machine detected (${ramGb} GB RAM): Chrome needs ~1 GB RAM (+ swap); even 1 browser may be unstable." -ForegroundColor Yellow
+      } elseif ($ramGb -lt 2.6) {
+        Write-Host "   [!] Limited RAM detected (${ramGb} GB RAM): keep max-active-browsers=1 and make sure paging/swap is enabled." -ForegroundColor Yellow
+      } elseif ($maxNum -gt 1 -and $estGb -gt ($ramGb * 0.72)) {
+        Write-Host "   [!] RAM warning: max-active-browsers=${maxNum} (~${estGb} GB est) is high for ${ramGb} GB RAM; adjust in option 4." -ForegroundColor Yellow
+      }
+    }
+  } catch {}
   Section 'Use it'
   Option '1' 'Show how to connect your apps & AI routers'
   Option '2' 'Start, restart or stop the proxy'

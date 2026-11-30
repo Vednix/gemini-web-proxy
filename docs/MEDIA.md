@@ -90,7 +90,7 @@ Example HTTP `400` response body on an NSFW image refusal:
 
 ## MCP Media Server (`gemini-web-mcp`)
 
-The MCP server runs on your **client/agent workstation** over `stdio` JSON-RPC 2.0 and is **stateless on disk by default**: `generate_image` and `edit_image` return MCP `image` base64 content blocks in memory (`saved_to: null`) and only write files to disk when you explicitly pass `output_path`, `output_dir`, or set `GEMINI_WEB_MCP_OUTPUT_DIR` — the `gemini-web-proxy` HTTP server itself remains 100% stateless on disk.
+The MCP server runs on your **client/agent workstation** over `stdio` JSON-RPC 2.0, returning MCP `image` base64 content blocks and saving generated files locally on that **client machine** (`output_path` or `<output_dir>/gemini-*.png`, default `generated-images/`, matching `venice-web-proxy`; set `GEMINI_WEB_MCP_OUTPUT_DIR=none` for pure in-memory blocks). The **`gemini-web-proxy` HTTP server itself stores zero media files on disk**.
 
 Run directly over `stdio` (set `GEMINI_WEB_MCP_BASE_URL` / `GEMINI_WEB_MCP_API_KEY` when targeting a remote proxy):
 ```bash

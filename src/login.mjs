@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from 'node:fs';
 import {
   exportSessionBundle,
   importSessionBundle,
@@ -42,41 +43,81 @@ Options:
 
   if (args.has('--verify')) {
     const session = readJsonSafe(config.sessionFile);
-    if (!session?.cookies?.length) {
-      process.exitCode = 2;
-      return;
+    if (session?.cookies?.length) {
+      try {
+        const account = await fetchAccountStatus(session, 'en', 12000);
+        const catalog = parseAccountModels(account.otAQ7b, account.jSf9Qc);
+        if (account.email) session.email = account.email;
+        if (account.accountName) session.accountName = account.accountName;
+        delete session.expired;
+        writeSecretJson(config.sessionFile, session);
+        if (session.email) catalog.email = session.email;
+        if (session.accountName) catalog.accountName = session.accountName;
+        writeSecretJson(config.modelsCacheFile, catalog);
+        console.log(
+          JSON.stringify(
+            {
+              ok: true,
+              email: session.email || null,
+              tier: catalog.tier,
+              quota: catalog.quota || null,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      } catch (verifyErr) {
+        if (existsSync(config.profileDir)) {
+          try {
+            const refreshed = await refreshSessionFromProfile(config);
+            console.log(
+              JSON.stringify(
+                {
+                  ok: true,
+                  refreshedFromProfile: true,
+                  email: refreshed.session?.email || refreshed.catalog?.email || null,
+                  tier: refreshed.catalog.tier,
+                  quota: refreshed.catalog.quota || null,
+                },
+                null,
+                2,
+              ),
+            );
+            return;
+          } catch {
+            // Fall through to mark expired
+          }
+        }
+        const identity = await fetchGoogleAccountIdentity(session, 6000);
+        if (identity.email) session.email = identity.email;
+        if (identity.name) session.accountName = identity.name;
+        session.expired = true;
+        writeSecretJson(config.sessionFile, session);
+        throw verifyErr;
+      }
     }
-    try {
-      const account = await fetchAccountStatus(session, 'en', 12000);
-      const catalog = parseAccountModels(account.otAQ7b, account.jSf9Qc);
-      if (account.email) session.email = account.email;
-      if (account.accountName) session.accountName = account.accountName;
-      delete session.expired;
-      writeSecretJson(config.sessionFile, session);
-      if (session.email) catalog.email = session.email;
-      if (session.accountName) catalog.accountName = session.accountName;
-      writeSecretJson(config.modelsCacheFile, catalog);
+
+    if (existsSync(config.profileDir)) {
+      const refreshed = await refreshSessionFromProfile(config);
       console.log(
         JSON.stringify(
           {
             ok: true,
-            email: session.email || null,
-            tier: catalog.tier,
-            quota: catalog.quota || null,
+            refreshedFromProfile: true,
+            email: refreshed.session?.email || refreshed.catalog?.email || null,
+            tier: refreshed.catalog.tier,
+            quota: refreshed.catalog.quota || null,
           },
           null,
           2,
         ),
       );
       return;
-    } catch (err) {
-      const identity = await fetchGoogleAccountIdentity(session, 6000);
-      if (identity.email) session.email = identity.email;
-      if (identity.name) session.accountName = identity.name;
-      session.expired = true;
-      writeSecretJson(config.sessionFile, session);
-      throw err;
     }
+
+    process.exitCode = 2;
+    return;
   }
 
   if (args.has('--status')) {

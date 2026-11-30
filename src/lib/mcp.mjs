@@ -25,7 +25,7 @@ export const MEDIA_TOOLS = [
   {
     name: 'generate_image',
     description:
-      'Generate an image using Google Gemini Web. Returns the generated MCP image content block in memory (no file is written to disk unless output_path, output_dir, or GEMINI_WEB_MCP_OUTPUT_DIR is given).',
+      'Generate an image using Google Gemini Web. The proxy stays stateless on disk; this client tool returns an MCP image block and saves locally on the client machine (default: generated-images/, override with output_dir/output_path or disable via GEMINI_WEB_MCP_OUTPUT_DIR=none).',
     inputSchema: {
       type: 'object',
       required: ['prompt'],
@@ -38,15 +38,15 @@ export const MEDIA_TOOLS = [
         },
         size: { type: 'string', description: 'OpenAI size alias (e.g. 1024x1024, 1792x1024)' },
         model: { type: 'string', description: 'Optional image alias (gemini-image, nano-banana) or Gemini chat model slug' },
-        output_path: { type: 'string', description: 'Optional local file path to save the image' },
-        output_dir: { type: 'string', description: 'Optional local directory to save the image (only saves when specified)' },
+        output_path: { type: 'string', description: 'Optional client file path to save the image' },
+        output_dir: { type: 'string', description: 'Client directory to save the image (default: generated-images/)' },
       },
     },
   },
   {
     name: 'edit_image',
     description:
-      'Edit an existing image using Google Gemini Web. Returns the edited MCP image content block in memory (saves to disk only when output_path, output_dir, or GEMINI_WEB_MCP_OUTPUT_DIR is given).',
+      'Edit an existing image using Google Gemini Web. The proxy stays stateless on disk; this client tool returns an MCP image block and saves locally on the client machine (default: generated-images/, override with output_dir/output_path).',
     inputSchema: {
       type: 'object',
       required: ['prompt'],
@@ -56,15 +56,15 @@ export const MEDIA_TOOLS = [
         image_path: { type: 'string', description: 'Local path to source image file' },
         image_base64: { type: 'string', description: 'Base64 or data URL of source image' },
         aspect_ratio: { type: 'string', enum: ['1:1', '16:9', '9:16', '4:3', '3:4'] },
-        output_path: { type: 'string', description: 'Optional local file path to save the edited image' },
-        output_dir: { type: 'string', description: 'Optional local directory to save the edited image (only saves when specified)' },
+        output_path: { type: 'string', description: 'Optional client file path to save the edited image' },
+        output_dir: { type: 'string', description: 'Client directory to save the edited image (default: generated-images/)' },
       },
     },
   },
   {
     name: 'generate_video',
     description:
-      'Generate a video clip using Google Gemini Web (when unlocked on the active Google account). Saves to disk only when output_path, output_dir, or GEMINI_WEB_MCP_OUTPUT_DIR is specified.',
+      'Generate a video clip using Google Gemini Web (when unlocked on the active Google account). The proxy stays stateless on disk; saves locally on the client machine (default: generated-images/, override with output_dir/output_path).',
     inputSchema: {
       type: 'object',
       required: ['prompt'],
@@ -72,8 +72,8 @@ export const MEDIA_TOOLS = [
         prompt: { type: 'string', description: 'Video generation prompt' },
         aspect_ratio: { type: 'string', enum: ['16:9', '9:16'], default: '16:9' },
         image_path: { type: 'string', description: 'Optional reference start-frame image path' },
-        output_path: { type: 'string', description: 'Optional local file path to save the MP4 video' },
-        output_dir: { type: 'string', description: 'Optional local directory to save the video (only saves when specified)' },
+        output_path: { type: 'string', description: 'Optional client file path to save the MP4 video' },
+        output_dir: { type: 'string', description: 'Client directory to save the video (default: generated-images/)' },
       },
     },
   },
@@ -160,6 +160,14 @@ function extForMime(mimeType, fallback = 'png') {
   return fallback;
 }
 
+export function resolveMcpOutputDir(env = process.env) {
+  const raw = env?.GEMINI_WEB_MCP_OUTPUT_DIR;
+  if (raw === undefined || raw === null || String(raw).trim() === '') return 'generated-images';
+  const trimmed = String(raw).trim();
+  if (/^(none|off|0|false)$/i.test(trimmed)) return '';
+  return trimmed;
+}
+
 function saveClientMedia(base64, mimeType, kind, args = {}, config = {}) {
   if (!base64) return null;
   const fallbackExt = kind === 'video' ? 'mp4' : 'png';
@@ -167,10 +175,13 @@ function saveClientMedia(base64, mimeType, kind, args = {}, config = {}) {
   let targetPath = null;
   if (args.output_path) {
     targetPath = path.resolve(process.cwd(), args.output_path);
-  } else if (args.output_dir || config.autoSaveDir) {
-    const dir = path.resolve(process.cwd(), args.output_dir || config.autoSaveDir);
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    targetPath = path.join(dir, `gemini-${kind}-${stamp}.${ext}`);
+  } else {
+    const dirArg = args.output_dir || config.autoSaveDir;
+    if (dirArg && !/^(none|off|0|false)$/i.test(String(dirArg).trim())) {
+      const dir = path.resolve(process.cwd(), dirArg);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      targetPath = path.join(dir, `gemini-${kind}-${stamp}.${ext}`);
+    }
   }
   if (!targetPath) return null;
   mkdirSync(path.dirname(targetPath), { recursive: true });

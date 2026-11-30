@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { defaultAuthJsonPath, defaultConfigDir, defaultOpenCodeConfigPath, expandHome } from './env.mjs';
 
@@ -39,6 +40,8 @@ export function parseCliOverrides(argv = process.argv.slice(2)) {
   if (host) out.host = host;
   const maxActiveBrowsers = take('--max-active-browsers');
   if (maxActiveBrowsers) out.maxActiveBrowsers = Number(maxActiveBrowsers);
+  const strategy = take('--strategy');
+  if (strategy) out.accountStrategy = strategy;
   const providerID = take('--provider-id');
   if (providerID) out.providerID = providerID;
 
@@ -132,6 +135,13 @@ export function loadConfig(env = process.env, overrides = {}) {
         .filter(Boolean)
         .map(sanitizeAccountId);
 
+  const rawStrategy = String(
+    overrides.accountStrategy ?? env.GEMINI_WEB_ACCOUNT_STRATEGY ?? fileConfig.accountStrategy ?? 'quota-aware',
+  )
+    .trim()
+    .toLowerCase();
+  const accountStrategy = ['quota-aware', 'round-robin', 'manual'].includes(rawStrategy) ? rawStrategy : 'quota-aware';
+
   const isDefault = accountId === 'default';
 
   return {
@@ -139,6 +149,7 @@ export function loadConfig(env = process.env, overrides = {}) {
     accountId,
     accountDir: scoped.accountDir,
     accountsList,
+    accountStrategy,
     host: String(overrides.host ?? env.GEMINI_WEB_HOST ?? fileConfig.host ?? '127.0.0.1'),
     port: Number.isFinite(port) && port > 0 ? port : 4458,
     providerID: String(overrides.providerID ?? env.GEMINI_WEB_PROVIDER_ID ?? fileConfig.providerID ?? 'gemini-web'),
@@ -189,11 +200,62 @@ export function resolveAccountConfig(baseConfig, accountId) {
 export function maskEmail(raw, env = process.env) {
   const str = String(raw || '').trim();
   if (!str) return null;
-  if (env?.GEMINI_WEB_EXPOSE_EMAIL === '1') return str;
+  const exposeRaw = String(env?.GEMINI_WEB_EXPOSE_EMAIL ?? '1').trim().toLowerCase();
+  if (!['0', 'false', 'off', 'no'].includes(exposeRaw)) return str;
   const at = str.indexOf('@');
   if (at <= 0) return '***';
   const local = str.slice(0, at);
   const domain = str.slice(at + 1);
   const prefix = local.length > 3 ? local.slice(0, 2) : local.slice(0, 1);
   return `${prefix}***@${domain}`;
+}
+
+export function recommendMaxActiveBrowsers(totalMemBytes = os.totalmem()) {
+  const gb = (Number(totalMemBytes) || 0) / 1073741824;
+  if (gb < 5.5) return 1;
+  if (gb < 10) return 2;
+  if (gb < 18) return 3;
+  if (gb < 30) return 4;
+  if (gb < 48) return 6;
+  return 8;
+}
+
+export function evaluateHardwareSizing({
+  totalMemBytes = os.totalmem(),
+  maxActiveBrowsers = 1,
+  pooledCount = 1,
+} = {}) {
+  const ramGb = (Number(totalMemBytes) || 0) / 1073741824;
+  const recommendedMax = recommendMaxActiveBrowsers(totalMemBytes);
+  const configuredMax = Math.max(1, Number(maxActiveBrowsers) || 1);
+  const effectiveWarm = Math.max(1, Math.min(configuredMax, Math.max(1, Number(pooledCount) || 1)));
+  const configuredPeakGb = Number((0.07 + configuredMax * 1.05).toFixed(1));
+  const estimatedActiveGb = Number((0.07 + effectiveWarm * 1.05).toFixed(1));
+
+  let level = 'ok';
+  let warning = null;
+  if (ramGb > 0 && ramGb < 1.8) {
+    level = 'critical';
+    warning = `Low-end machine detected (${ramGb.toFixed(1)} GB RAM): headless Chrome needs ~0.9-1.2 GB RAM (+ swap). Even 1 active browser may be unstable or crash (OOM).`;
+  } else if (ramGb > 0 && ramGb < 2.6) {
+    level = 'tight';
+    warning = `Limited RAM detected (${ramGb.toFixed(1)} GB RAM): keep max-active-browsers=1 and ensure >= 2 GB swap on Linux.`;
+  } else if (
+    (effectiveWarm > 1 && estimatedActiveGb > ramGb * 0.72) ||
+    (configuredMax > 1 && configuredPeakGb > ramGb * 0.75)
+  ) {
+    level = 'overallocated';
+    warning = `max-active-browsers=${configuredMax} (~${configuredPeakGb} GB ceiling) exceeds safe headroom for ${ramGb.toFixed(1)} GB RAM; lower max-active-browsers in option 4.`;
+  }
+
+  return {
+    ramGb: Number(ramGb.toFixed(1)),
+    recommendedMax,
+    configuredMax,
+    effectiveWarm,
+    configuredPeakGb,
+    estimatedActiveGb,
+    level,
+    warning,
+  };
 }

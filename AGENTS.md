@@ -21,13 +21,13 @@ Comprehensive technical briefing for AI coding agents (**Claude Opus**, **Gemini
 
 1. **Zero npm runtime dependencies**: `package.json` must remain dependency-free (`node_modules` stays empty). Only Node.js `>= 22` built-ins (`node:http`, `node:https`, `node:crypto`, `node:child_process`, global `WebSocket`, `node:test`).
 2. **100% stateless HTTP proxy**:
-   - `POST /v1/images/generations`, `POST /v1/images/edits`, and `POST /v1/videos/generations` return all media in memory (`b64_json` or `data:` URLs). Zero generated files are persisted in the proxy's data/install directory.
+   - `POST /v1/images/generations`, `POST /v1/images/edits`, and `POST /v1/videos/generations` return all media in memory (`b64_json` or `data:` URLs). Zero generated files are persisted on the proxy server.
    - Any temporary attachment/upload staging under `os.tmpdir()` (`stageMultimodalAttachments` in `src/lib/emulate.mjs`, `stageImageBuffer` in `src/lib/imagegen.mjs`) MUST always clean up in `try/catch` + `finally` on both success and failure.
-3. **Stateless `gemini-web-mcp` by default**:
-   - `src/mcp-media.mjs` + `src/lib/mcp.mjs` return MCP `image` content blocks (`type: 'image'`, base64 `data`, `mimeType`) in memory and **do NOT write files to disk** unless the caller explicitly passes `output_path`, `output_dir`, or sets `GEMINI_WEB_MCP_OUTPUT_DIR`.
+3. **Client-side `gemini-web-mcp` saving (`generated-images/` by default, matching `venice-web-proxy`)**:
+   - `src/mcp-media.mjs` + `src/lib/mcp.mjs` run on the **client/agent workstation**, returning MCP `image` content blocks and saving generated files locally to `./generated-images/` (override via `output_dir`, `output_path`, or set `GEMINI_WEB_MCP_OUTPUT_DIR=none` for pure in-memory blocks). Zero files are saved on the proxy server host.
    - `src/mcp-media.mjs` owns `stdout` strictly for JSON-RPC 2.0; all diagnostics/logs go to `stderr`.
 4. **Email & Conversation Privacy**:
-   - `/v1/quota` and `/v1/accounts` mask Google account email addresses (`maskEmail()` -> `a***@example.com`) by default unless `GEMINI_WEB_EXPOSE_EMAIL=1`.
+   - `/v1/quota` and `/v1/accounts` expose the signed-in Google email by default (`GEMINI_WEB_EXPOSE_EMAIL` defaults to `1`, since proxy access is localhost or API-key protected; set `GEMINI_WEB_EXPOSE_EMAIL=0` to mask as `a***@example.com`).
    - `GEMINI_WEB_LOG_LEVEL` defaults to `standard` (timestamps, slugs, tool names, and lengths — no conversation text unless explicitly set to `full`).
    - Never commit real emails, usernames, LAN IPs, cookies, `SNlM0e`, or tokens anywhere in the repository. Session/auth state stays in `<configDir>` (`%APPDATA%\gemini-web-proxy` / `~/.config/gemini-web-proxy`) at mode `0600`.
 5. **Installer Invariants (`install.ps1` & `install.sh`)**:
@@ -102,9 +102,10 @@ test/
 
 ## 4. Architecture & Protocol Pitfalls (Learned from Live Debugging)
 
-1. **Per-Account Request Serialization vs Multi-Account Concurrency**:
-   - Each Google account owns one Chromium instance driving one composer DOM tab via `BrowserEngine.enqueue()`. Concurrent requests targeting the **same account** serialize sequentially by design so simultaneous WebChannel RPC hooks (`this.activeTurn`) and composer DOM writes cannot corrupt each other.
-   - True parallel throughput comes from pooling **2+ Google accounts** (`GEMINI_WEB_ACCOUNTS=default,work` + `GEMINI_WEB_MAX_ACTIVE_BROWSERS=2`). `AccountPool.acquireSlot()` prefers idle accounts (`!s.engine?.activeTurn`) before falling back to highest remaining 5-hour quota.
+1. **Per-Account Request Serialization vs Multi-Account Concurrency (and Multi-Tab Roadmap)**:
+   - Each Google account owns one Chromium instance driving one composer DOM tab via `BrowserEngine.enqueue()`. Concurrent requests targeting the **same account** serialize sequentially by design so simultaneous WebChannel RPC hooks (`this.activeTurn`) and composer DOM writes cannot corrupt each other. Note: Chromium is kept open per account (`--headless=new`) rather than fetching an encrypted token once because every `processSession` turn requires dynamic WAA/BotGuard (`f4`) attestation generated inside the live page session.
+   - True parallel throughput today comes from pooling **2+ Google accounts** (`GEMINI_WEB_ACCOUNTS=default,work` + `GEMINI_WEB_MAX_ACTIVE_BROWSERS>=2`). `AccountPool.acquireSlot()` skips `0`-quota accounts, keeps the warm browser active when `maxActiveBrowsers=1`, and prefers idle healthy accounts when `maxActiveBrowsers>1`. (Future optimization: multiple CDP page targets via `Target.createTarget` within one Chromium instance to parallelize turns on a single account without extra ~1 GB browser processes.)
+   - **Update Verification & Low-RAM Safeguards**: `login.mjs --verify` automatically refreshes cookies from `browser-profile/` before marking an account expired, and `accounts.mjs --verify-update` prompts on expired accounts instead of launching Chrome uninvited during `11) Update`. `evaluateHardwareSizing()` in `src/lib/config.mjs` scales `recommendMaxActiveBrowsers()` (`1..8` up to `48+ GB` RAM) and emits yellow warnings in the menu/doctor on low-RAM (`< 1.8 GB` / `< 2.6 GB`) or over-allocated setups.
 2. **Media Download `HTTP 403` Root Cause & Fix**:
    - `window.fetch(url, { credentials: 'include' })` from `https://gemini.google.com/` fails CORS on `work.fife.usercontent.google.com`, and `session.json` only stores `.google.com` cookies while media URLs require `.googleusercontent.com` cookies + `Referer: https://gemini.google.com/`.
    - `BrowserEngine.fetchMediaBase64()` now tries **CDP `Network.loadNetworkResource` + `IO.read`** first (runs inside Chromium's network stack with full cookies and no CORS restriction), and in Node HTTP fallback sends **all** live cookies from `Storage.getCookies()` + `Referer: https://gemini.google.com/`.

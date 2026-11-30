@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { loadConfig } from '../src/lib/config.mjs';
+import { loadConfig, maskEmail } from '../src/lib/config.mjs';
 import { writeEnvValues } from '../src/lib/env.mjs';
 import { parseAccountModels } from '../src/lib/models.mjs';
 import { buildReport, redact } from '../src/lib/report.mjs';
@@ -110,12 +110,13 @@ test('createProxyServer serves /health, /v1/models, chat SSE with reasoning_cont
     const accountsRes = await (await fetch(`${baseUrl}/v1/accounts`, {
       headers: { Authorization: 'Bearer test-key-123' },
     })).json();
-    assert.equal(accountsRes.data[0].email, 'al***@example.com');
+    assert.equal(accountsRes.data[0].email, 'alice@example.com');
 
     const quotaRes = await (await fetch(`${baseUrl}/v1/quota`, {
       headers: { Authorization: 'Bearer test-key-123' },
     })).json();
-    assert.equal(quotaRes.email, 'al***@example.com');
+    assert.equal(quotaRes.email, 'alice@example.com');
+    assert.equal(maskEmail('alice@example.com', { GEMINI_WEB_EXPOSE_EMAIL: '0' }), 'al***@example.com');
 
     const models = await (await fetch(`${baseUrl}/v1/models`, {
       headers: { Authorization: 'Bearer test-key-123' },

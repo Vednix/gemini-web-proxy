@@ -4,30 +4,30 @@ loadEnvFiles();
 import { existsSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import { interactiveSignIn, refreshSessionFromProfile } from './lib/browser-signin.mjs';
+import { writeSecretJson } from './lib/env.mjs';
+import { fetchAccountStatus, fetchGoogleAccountIdentity } from './lib/http.mjs';
 import {
+  evaluateHardwareSizing,
   listConfiguredAccountIds,
   loadConfig,
   parseCliOverrides,
   readJsonSafe,
+  recommendMaxActiveBrowsers,
   resolveAccountPaths,
   sanitizeAccountId,
 } from './lib/config.mjs';
+import { parseAccountModels } from './lib/models.mjs';
 import { envFilePath, writeEnvValues } from './lib/env.mjs';
 import { BACK, createTui, lineReader } from './lib/tui.mjs';
 import { UsageTracker } from './lib/usage-tracker.mjs';
+
+export { recommendMaxActiveBrowsers };
 
 const ui = createTui();
 
 function readFlagValue(argv, flag) {
   const idx = argv.indexOf(flag);
   return idx >= 0 && idx + 1 < argv.length ? argv[idx + 1] : '';
-}
-
-export function recommendMaxActiveBrowsers(totalMemBytes = os.totalmem()) {
-  const gb = totalMemBytes / 1073741824;
-  if (gb < 3.5) return 1;
-  if (gb < 7.0) return 2;
-  return 3;
 }
 
 function summarizeAccounts(configDir) {
@@ -134,13 +134,150 @@ async function runMenuSignIn(baseConfig) {
   if (!changed) process.exitCode = BACK;
 }
 
+async function verifySingleAccount(configDir, accountId) {
+  const cfg = loadConfig(process.env, { account: accountId });
+  const session = readJsonSafe(cfg.sessionFile);
+  if (session?.cookies?.length) {
+    try {
+      const account = await fetchAccountStatus(session, 'en', 12000);
+      const catalog = parseAccountModels(account.otAQ7b, account.jSf9Qc);
+      if (account.email) session.email = account.email;
+      if (account.accountName) session.accountName = account.accountName;
+      delete session.expired;
+      writeSecretJson(cfg.sessionFile, session);
+      if (session.email) catalog.email = session.email;
+      if (session.accountName) catalog.accountName = session.accountName;
+      writeSecretJson(cfg.modelsCacheFile, catalog);
+      return { ok: true, accountId, email: session.email || null, tier: catalog.tier, quota: catalog.quota || null };
+    } catch {
+      // Try saved Chromium profile before flagging expired
+    }
+  }
+
+  if (existsSync(cfg.profileDir)) {
+    try {
+      const refreshed = await refreshSessionFromProfile(cfg);
+      return {
+        ok: true,
+        refreshed: true,
+        accountId,
+        email: refreshed.session?.email || refreshed.catalog?.email || null,
+        tier: refreshed.catalog.tier,
+        quota: refreshed.catalog.quota || null,
+      };
+    } catch {
+      // Still unverified
+    }
+  }
+
+  if (session?.cookies?.length) {
+    try {
+      const identity = await fetchGoogleAccountIdentity(session, 5000);
+      if (identity.email) session.email = identity.email;
+      if (identity.name) session.accountName = identity.name;
+    } catch {}
+    session.expired = true;
+    writeSecretJson(cfg.sessionFile, session);
+  }
+  return {
+    ok: false,
+    accountId,
+    email: session?.email || null,
+    hasSavedData: Boolean(session?.cookies?.length || existsSync(cfg.profileDir)),
+  };
+}
+
+async function runVerifyUpdate(baseConfig, { updateMode = false, vnc = false, x11 = false } = {}) {
+  const ids = listConfiguredAccountIds(baseConfig.configDir);
+  const anySaved = ids.some((id) => {
+    const p = resolveAccountPaths(baseConfig.configDir, id);
+    const s = readJsonSafe(p.sessionFile);
+    return Boolean(s?.cookies?.length || existsSync(p.profileDir));
+  });
+
+  if (!anySaved) {
+    if (!process.stdin.isTTY) {
+      process.exitCode = 2;
+      return;
+    }
+    const cfg = loadConfig(process.env, { account: 'default' });
+    const res = await interactiveSignIn(cfg, { vnc, x11 });
+    const em = res.session?.email || res.catalog?.email;
+    console.log(
+      `  ${ui.green('[ok]')} Signed in "default"${em ? ` (${em})` : ''} (${res.catalog.tier}, ${res.cookieCount} cookies)`,
+    );
+    return;
+  }
+
+  const results = [];
+  for (const id of ids) {
+    results.push(await verifySingleAccount(baseConfig.configDir, id));
+  }
+  const valid = results.filter((r) => r.ok);
+  const expired = results.filter((r) => !r.ok);
+
+  for (const okRes of valid) {
+    const em = okRes.email ? `${okRes.email}, ` : '';
+    const q = okRes.quota?.fiveHour ? `, 5h ${okRes.quota.fiveHour.remaining}/${okRes.quota.fiveHour.total}` : '';
+    console.log(`  ${ui.green('[ok]')} ${okRes.accountId} (${em}${okRes.tier}${q})`);
+  }
+  if (expired.length === 0) return;
+
+  for (const expRes of expired) {
+    const em = expRes.email ? ` (${expRes.email})` : '';
+    console.log(`  ${ui.yellow('[!]')}  ${expRes.accountId}${em}: session expired or could not verify`);
+  }
+
+  if (!process.stdin.isTTY) {
+    process.exitCode = 2;
+    return;
+  }
+
+  const rl = lineReader();
+  try {
+    console.log('');
+    const expiredIds = expired.map((e) => e.accountId);
+    const hasDefaultExpired = expiredIds.includes('default');
+    ui.option(1, `Re-sign in to expired account(s) now (${expiredIds.join(', ')})`);
+    if (expired.length > 1 && hasDefaultExpired) {
+      ui.option(2, 'Re-sign in ONLY to "default" now');
+    }
+    ui.option(0, 'Skip for now and keep going', '(re-sign in anytime via menu 3 or 4)');
+
+    const defaultPick = updateMode || valid.length > 0 ? '0' : '1';
+    const pick = (await rl.question(ui.prompt('Choose', defaultPick))).trim() || defaultPick;
+    if (pick === '0') {
+      console.log(`  ${ui.dim('Skipped sign-in for now. Active accounts remain available.')}`);
+      return;
+    }
+
+    const targets =
+      pick === '2' && expired.length > 1 && hasDefaultExpired ? ['default'] : expiredIds;
+    for (const targetId of targets) {
+      const cfg = loadConfig(process.env, { account: targetId });
+      try {
+        const res = await interactiveSignIn(cfg, { vnc, x11 });
+        const em = res.session?.email || res.catalog?.email;
+        console.log(
+          `  ${ui.green('[ok]')} Signed in "${targetId}"${em ? ` (${em})` : ''} (${res.catalog.tier}, ${res.cookieCount} cookies)`,
+        );
+      } catch (err) {
+        console.log(`  ${ui.yellow('[!]')}  Skipped "${targetId}": ${err.message}`);
+      }
+    }
+  } finally {
+    rl.close();
+  }
+}
+
 async function runInteractive(baseConfig) {
   const rl = lineReader();
   let changed = false;
   try {
-    const ramGb = (os.totalmem() / 1073741824).toFixed(1);
+    const ramBytes = os.totalmem();
+    const ramGb = (ramBytes / 1073741824).toFixed(1);
     const cpus = os.cpus().length;
-    const recBrowsers = recommendMaxActiveBrowsers(os.totalmem());
+    const recBrowsers = recommendMaxActiveBrowsers(ramBytes);
 
     for (;;) {
       const summaries = summarizeAccounts(baseConfig.configDir);
@@ -148,11 +285,28 @@ async function runInteractive(baseConfig) {
       const currentStrategy = process.env.GEMINI_WEB_ACCOUNT_STRATEGY || 'quota-aware';
       const currentMax = process.env.GEMINI_WEB_MAX_ACTIVE_BROWSERS || String(baseConfig.maxActiveBrowsers);
       const currentIdleMs = process.env.GEMINI_WEB_BROWSER_IDLE_MS || String(baseConfig.browserIdleMs);
+      const pooledCount = String(currentPool || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean).length || 1;
+      const sizing = evaluateHardwareSizing({
+        totalMemBytes: ramBytes,
+        maxActiveBrowsers: Number(currentMax) || 1,
+        pooledCount,
+      });
 
       ui.section(`Accounts & Multi-User Pool (${ramGb} GB RAM, ${cpus} vCPU)`);
+      if (sizing.warning) {
+        console.log(`  ${ui.yellow('[!]')}  ${ui.yellow(sizing.warning)}`);
+      }
       console.log(
         ui.dim(
-          `   Recommended max-active-browsers for ${ramGb} GB RAM: ${recBrowsers} (~0.9-1.2 GB RAM per warm Chrome; 2+ accounts can run concurrent requests)`,
+          `   Hardware limit: up to ${recBrowsers} warm Chrome browser(s) for ${ramGb} GB RAM (~1.05 GB RAM per warm Chrome; hibernated = 0 MB)`,
+        ),
+      );
+      console.log(
+        ui.dim(
+          `   Estimated active RAM: ~${sizing.estimatedActiveGb} GB (${sizing.effectiveWarm} warm browser(s) across ${pooledCount} pooled account(s); ceiling ~${sizing.configuredPeakGb} GB)`,
         ),
       );
       console.log('');
@@ -212,10 +366,15 @@ async function runInteractive(baseConfig) {
           `  ${ui.green('[ok]')} Signed in "${id}"${signedEmail ? ` as ${signedEmail}` : ''} (${res.catalog.tier}, ${res.cookieCount} cookies)`,
         );
       } else if (choice === '2') {
+        console.log(
+          ui.dim(
+            `   Saved accounts on disk: ${summaries.map((s) => s.accountId).join(', ')} (any account omitted here stays saved and can rejoin anytime)`,
+          ),
+        );
         const accts = (await rl.question(ui.prompt('Pooled accounts (comma-separated, blank=single account)', currentPool))).trim();
-        ui.option(1, 'quota-aware', '(prefers idle accounts + highest 5h quota)');
-        ui.option(2, 'round-robin', '(alternates accounts across turns)');
-        ui.option(3, 'manual', '(default account unless x-gemini-account header or <id>/<model> overrides)');
+        ui.option(1, 'quota-aware', '(Recommended: reuses warm Chrome when max=1; prefers idle + highest-quota accounts when max>=2 & skips 0-quota)');
+        ui.option(2, 'round-robin', '(Alternates turns evenly across healthy accounts; best when max-active-browsers >= pooled accounts)');
+        ui.option(3, 'manual', '(Uses primary account unless X-Gemini-Account header or <id>/<model> selects another)');
         const stratNum = (await rl.question(ui.prompt('Strategy [1/2/3]', '1'))).trim();
         const strategy = stratNum === '2' ? 'round-robin' : stratNum === '3' ? 'manual' : 'quota-aware';
         const maxStr = (
@@ -324,6 +483,15 @@ Options:
 
   if (args.has('--menu-signin')) {
     await runMenuSignIn(baseConfig);
+    return;
+  }
+
+  if (args.has('--verify-update')) {
+    await runVerifyUpdate(baseConfig, {
+      updateMode: args.has('--update-mode'),
+      vnc: args.has('--vnc'),
+      x11: args.has('--x11'),
+    });
     return;
   }
 

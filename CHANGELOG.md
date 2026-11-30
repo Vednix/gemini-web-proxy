@@ -6,13 +6,13 @@
   - Unified unlocked Gemini models to one canonical ID per family (`gemini-4-auto`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`) controlled via `reasoning_effort` (`low`/`medium`/`high`) and OpenCode `variants`, while keeping `-low`/`-medium`/`-high` ID suffixes as request aliases.
   - Added empirical safe context windows (`window`: `500k` for Gemini 4, `128k` for Auto, `105k` live-verified for `3.5 Flash-Lite`), `capabilities`, `architecture`, and `supported_parameters` to `GET /v1/models` and [docs/MODELS.md](docs/MODELS.md).
   - Added `X-Gemini-Served-Model` response headers and silent-downgrade warnings when 5h quota (`0`) causes Gemini Web to serve `3.5 Flash-Lite`.
-- **Media Download `403` Fix, Stateless MCP, & `/v1/images/models` Catalog**:
+- **Media Download `403` Fix, Client-Side MCP Saving, & `/v1/images/models` Catalog**:
   - Fixed `Media download failed (... Node HTTP 403)` by trying CDP `Network.loadNetworkResource` + `IO.read` first and supplying live `.googleusercontent.com` cookies from `Storage.getCookies()` + `Referer: https://gemini.google.com/` in Node HTTP fallback.
-  - Made `gemini-web-mcp` stateless on disk by default (returns in-memory MCP `image` base64 blocks; writes files only when `output_path`, `output_dir`, or `GEMINI_WEB_MCP_OUTPUT_DIR` is specified) and added `list_image_models`.
+  - Kept the HTTP proxy 100% stateless on disk while matching `venice-web-proxy` in `gemini-web-mcp` (client workstation saves to `generated-images/` by default or `output_dir`/`output_path`, disable via `GEMINI_WEB_MCP_OUTPUT_DIR=none`), plus added `list_image_models`.
   - Upgraded `GET /v1/images/models` with `generation` and `edit` catalog controls + `nano-banana` aliases matching `venice-web-proxy`.
-- **Codex Tooling, System Prompt Modes, Multi-Account Idle Routing, & Menu UX**:
+- **Codex Tooling, System Prompt Modes, Smart Session Verify, RAM Alerts & Account Strategies**:
   - Normalized flattened/Codex `custom` tools (`exec_command`, `apply_patch`), neutralized bare `@Workspace` mentions, added `isGeminiServerExtensionError` retries, and added `prepend`/`fallback`/`override` system prompt modes (`GEMINI_WEB_SYSTEM_PROMPT_MODE`).
-  - Updated `AccountPool.acquireSlot()` to prefer idle accounts when `maxActiveBrowsers > 1`, masked account emails on `/v1/quota` & `/v1/accounts` unless `GEMINI_WEB_EXPOSE_EMAIL=1`, added `--menu-signin` + numbered `4) Remove an account` + direct `0) Back` menu return, and added [AGENTS.md](AGENTS.md).
+  - Enhanced `AccountPool` strategies (`quota-aware` warm-stickiness when `max=1` & idle-first when `max>=2`, `round-robin`, `manual`, all skipping `0`-quota accounts automatically), exposed emails by default (`GEMINI_WEB_EXPOSE_EMAIL=1` default, `0` masks), scaled `recommendMaxActiveBrowsers()` (`1..8`) with low-RAM warnings in menu/doctor, added `browser-profile/` auto-refresh in `login.mjs --verify` + interactive multi-account update prompt (`accounts.mjs --verify-update`), and added [AGENTS.md](AGENTS.md).
 - **4-level privacy logging (`GEMINI_WEB_LOG_LEVEL`) and `Logs` submenu (`src/log-settings.mjs`)**:
   - Defaults to `standard` (logs timestamps, model slugs, tool names, and byte/character counts — never raw prompts, replies, or tool arguments).
   - Supports `full`, `errors`, and `off` (silences proxy logging completely while CLI tools keep printing).

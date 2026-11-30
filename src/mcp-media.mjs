@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { loadConfig } from './lib/config.mjs';
 import { loadEnvFiles } from './lib/load-env.mjs';
-import { createMcpDispatcher, McpStdioTransport } from './lib/mcp.mjs';
+import { createMcpDispatcher, McpStdioTransport, resolveMcpOutputDir } from './lib/mcp.mjs';
 
 loadEnvFiles();
 
@@ -32,7 +32,8 @@ const targetDesc = resolvedBase;
 if (args.has('--help') || args.has('-h')) {
   console.error(`Usage: gemini-web-mcp [--codex-config]
 
-Starts the stateless stdio MCP media server backed by gemini-web-proxy at ${targetDesc}.`);
+Starts the stdio MCP media server backed by gemini-web-proxy at ${targetDesc}.
+Proxy stays stateless on disk; client saves output locally (default: ./generated-images, disable with GEMINI_WEB_MCP_OUTPUT_DIR=none).`);
   process.exit(0);
 }
 
@@ -41,7 +42,7 @@ const dispatch = createMcpDispatcher({
     ...config,
     baseUrl,
     apiKey,
-    autoSaveDir: process.env.GEMINI_WEB_MCP_OUTPUT_DIR || '',
+    autoSaveDir: resolveMcpOutputDir(process.env),
   },
 });
 const transport = new McpStdioTransport(process.stdin, process.stdout, dispatch);

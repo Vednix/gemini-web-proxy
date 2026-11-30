@@ -18,10 +18,11 @@ This repository implements **`gemini-web-proxy`**, a zero-dependency Node.js (`>
    - One canonical ID per family (`gemini-4-auto`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`) with `reasoning_effort` (`low`/`medium`/`high`) and OpenCode `variants` (legacy `-low`/`-medium`/`-high` suffixes remain valid aliases).
    - Safe advertised `context_length` (`window`) is `500_000` for Gemini 4, `128_000` for Auto, and `105_000` for `3.5 Flash-Lite`.
    - Warn when a depleted 5h quota (`remaining=0`) causes Gemini Web to silently serve `3.5 Flash-Lite` (`X-Gemini-Served-Model`).
-5. **100% Stateless Media & Tool Emulation Safety**:
-   - HTTP `/v1/images/*` and `/v1/videos/*` return `b64_json` / `data:` URLs in memory only; `os.tmpdir()` upload staging always cleans up in `finally` / `try/catch`.
-   - `gemini-web-mcp` is **stateless on disk by default** (returns MCP `image` content blocks in memory; saves files ONLY when `output_path`, `output_dir`, or `GEMINI_WEB_MCP_OUTPUT_DIR` is passed) and owns `stdout` strictly for JSON-RPC 2.0.
-   - `src/lib/emulate.mjs` normalizes nested `function`, flattened Responses `function`, and Codex `custom` tools (`exec_command`, `apply_patch`), uses `### Active Session Rules & Instructions` (with `prepend`/`fallback`/`override` system prompt modes), prevents Google Workspace extension errors (`isGeminiServerExtensionError` + `@Workspace` `\u200B` neutralization), and masks emails on `/v1/quota` & `/v1/accounts` unless `GEMINI_WEB_EXPOSE_EMAIL=1`.
+5. **100% Stateless Proxy Media, Client-Side MCP Saving & Safety**:
+   - HTTP `/v1/images/*` and `/v1/videos/*` return `b64_json` / `data:` URLs in memory only (zero media stored on proxy host); `os.tmpdir()` upload staging always cleans up in `finally` / `try/catch`.
+   - `gemini-web-mcp` runs on the client workstation, returns MCP `image` content blocks, and saves files locally into `./generated-images/` (matching `venice-web-proxy`, override with `output_dir`/`output_path` or disable via `GEMINI_WEB_MCP_OUTPUT_DIR=none`), owning `stdout` strictly for JSON-RPC 2.0.
+   - `src/lib/emulate.mjs` normalizes nested `function`, flattened Responses `function`, and Codex `custom` tools (`exec_command`, `apply_patch`), uses `### Active Session Rules & Instructions` (with `prepend`/`fallback`/`override` system prompt modes), prevents Google Workspace extension errors (`isGeminiServerExtensionError` + `@Workspace` `\u200B` neutralization), and exposes account emails on `/v1/quota` & `/v1/accounts` by default (set `GEMINI_WEB_EXPOSE_EMAIL=0` to mask).
+   - `evaluateHardwareSizing()` (`src/lib/config.mjs`), `login.mjs --verify` (`browser-profile/` auto-refresh fallback), and `accounts.mjs --verify-update` prevent unwanted sign-in popups on updates and alert on low-RAM (`< 1.8 GB`) or over-allocated `max-active-browsers`.
    - `install.ps1` must stay 7-bit ASCII & PowerShell 5.1 safe (`start-proxy.ps1` and `.version` are generated at install time by `install.ps1`). `install.sh` must stay LF-only POSIX sh.
 
 ## File Map

@@ -17,6 +17,7 @@ export class AccountPool {
     this.baseConfig = baseConfig;
     this.log = options.logger || createLogger('account-pool', baseConfig?.debug);
     this.maxActiveBrowsers = Number(options.maxActiveBrowsers ?? baseConfig.maxActiveBrowsers ?? 2) || 2;
+    this.strategy = options.strategy || baseConfig?.accountStrategy || 'quota-aware';
     const requestedIds = options.accountIds?.length
       ? options.accountIds
       : baseConfig.accountsList?.length
@@ -176,20 +177,51 @@ export class AccountPool {
       } else {
         const authenticated = all.filter((s) => Boolean(readJsonSafe(s.config.sessionFile)?.cookies?.length));
         const pool = authenticated.length > 0 ? authenticated : all;
-        // When multiple browsers can run concurrently, prefer idle slots first, then highest remaining 5h quota
-        const preferIdle = this.maxActiveBrowsers > 1;
-        const scored = pool.map((s, idx) => ({
-          slot: s,
-          idx,
-          busy: preferIdle && s.engine?.activeTurn ? 1 : 0,
-          rem: s.catalogCache?.quota?.fiveHour?.remaining ?? 0,
-        }));
-        scored.sort((a, b) => a.busy - b.busy || b.rem - a.rem);
-        const topBusy = scored[0].busy;
-        const topRem = scored[0].rem;
-        const tied = scored.filter((item) => item.busy === topBusy && item.rem === topRem);
-        chosen = tied[this.roundRobinIdx % tied.length].slot;
-        this.roundRobinIdx = (this.roundRobinIdx + 1) % 1_000_000;
+        const hasQuota = (s) => (s.catalogCache?.quota?.fiveHour?.remaining ?? 1) > 0;
+        const healthy = pool.filter(hasQuota);
+        const candidates = healthy.length > 0 ? healthy : pool;
+
+        if (this.strategy === 'manual') {
+          chosen = pool[0];
+        } else if (this.strategy === 'round-robin') {
+          if (this.maxActiveBrowsers > 1) {
+            const idle = candidates.filter((s) => !s.engine?.activeTurn);
+            const rrPool = idle.length > 0 ? idle : candidates;
+            chosen = rrPool[this.roundRobinIdx % rrPool.length];
+          } else {
+            chosen = candidates[this.roundRobinIdx % candidates.length];
+          }
+          this.roundRobinIdx = (this.roundRobinIdx + 1) % 1_000_000;
+        } else if (this.maxActiveBrowsers <= 1) {
+          // On a single-browser budget, stick to the already warm & idle healthy account to avoid cold-starting Chrome
+          const warmIdle = candidates.find((s) => s.engine?.started && !s.engine?.activeTurn);
+          if (warmIdle) {
+            chosen = warmIdle;
+          } else {
+            const scored = candidates.map((s) => ({
+              slot: s,
+              rem: s.catalogCache?.quota?.fiveHour?.remaining ?? 1,
+            }));
+            scored.sort((a, b) => b.rem - a.rem);
+            const topRem = scored[0].rem;
+            const tied = scored.filter((item) => item.rem === topRem);
+            chosen = tied[this.roundRobinIdx % tied.length].slot;
+            this.roundRobinIdx = (this.roundRobinIdx + 1) % 1_000_000;
+          }
+        } else {
+          // Multiple browsers allowed: prefer idle healthy slots first, then highest remaining 5h quota
+          const scored = candidates.map((s) => ({
+            slot: s,
+            busy: s.engine?.activeTurn ? 1 : 0,
+            rem: s.catalogCache?.quota?.fiveHour?.remaining ?? 1,
+          }));
+          scored.sort((a, b) => a.busy - b.busy || b.rem - a.rem);
+          const topBusy = scored[0].busy;
+          const topRem = scored[0].rem;
+          const tied = scored.filter((item) => item.busy === topBusy && item.rem === topRem);
+          chosen = tied[this.roundRobinIdx % tied.length].slot;
+          this.roundRobinIdx = (this.roundRobinIdx + 1) % 1_000_000;
+        }
       }
     }
 

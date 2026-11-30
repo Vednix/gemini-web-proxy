@@ -53,8 +53,8 @@ node scripts/check-system-prompt.mjs --runs 3
 | `GEMINI_WEB_MCP` | `on` | Set `off` to skip registering `gemini-web-media` during OpenCode sync |
 | `GEMINI_WEB_MCP_BASE_URL` | _(local)_ | Remote proxy `/v1` URL for `gemini-web-mcp` |
 | `GEMINI_WEB_MCP_API_KEY` | _(unset)_ | API key for remote `gemini-web-mcp` target |
-| `GEMINI_WEB_MCP_OUTPUT_DIR` | _(unset)_ | Optional default folder for `gemini-web-mcp` (unset = stateless base64 in memory) |
-| `GEMINI_WEB_EXPOSE_EMAIL` | `0` | Set `1` to return unmasked Google account emails in `/v1/quota` and `/v1/accounts` |
+| `GEMINI_WEB_MCP_OUTPUT_DIR` | `generated-images` | Client folder where `gemini-web-mcp` saves files (set `none` for in-memory only) |
+| `GEMINI_WEB_EXPOSE_EMAIL` | `1` | Expose signed-in Google email on `/v1/quota` & `/v1/accounts` (set `0` to mask) |
 | `GEMINI_WEB_CONFIG_DIR` | OS default | `%APPDATA%\gemini-web-proxy` (Windows) / `~/.config/gemini-web-proxy` (Unix) |
 | `GEMINI_WEB_INSTALL_DIR` | OS default | `%LOCALAPPDATA%\gemini-web-proxy` (Windows) / `~/.local/share/gemini-web-proxy` (Unix) |
 | `GEMINI_WEB_CHROME_PATH` | _(auto)_ | Custom Chromium/Chrome binary path |

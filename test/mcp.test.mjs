@@ -4,9 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
-import { createMcpDispatcher, McpStdioTransport } from '../src/lib/mcp.mjs';
+import { createMcpDispatcher, McpStdioTransport, resolveMcpOutputDir } from '../src/lib/mcp.mjs';
 
 test('MCP dispatcher responds to initialize, tools/list, and tools/call over newline & Content-Length framing', async () => {
+  assert.equal(resolveMcpOutputDir({}), 'generated-images');
+  assert.equal(resolveMcpOutputDir({ GEMINI_WEB_MCP_OUTPUT_DIR: 'none' }), '');
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'gwp-mcp-'));
   const savedFile = path.join(tmpDir, 'out.png');
   const input = new PassThrough();
