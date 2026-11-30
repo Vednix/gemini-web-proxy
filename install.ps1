@@ -864,8 +864,12 @@ function Show-Menu {
     '3' {
       Write-Host ''
       $acctPath = Join-Path $InstallDir 'src\accounts.mjs'
+      # The running proxy keeps each account's browser profile open; a sign-in (and the clean-profile
+      # rename) needs it released, so pause the proxy and bring it back afterwards.
+      $wasRunning = [bool](Get-ProxyProcesses)
+      if ($wasRunning) { Write-Host '  pausing the proxy while you sign in...' -ForegroundColor DarkGray; Stop-Proxy }
       $p = Start-Process -FilePath $script:NodeExe -ArgumentList @("`"$acctPath`"", '--menu-signin') -NoNewWindow -Wait -PassThru
-      if ($p.ExitCode -eq 0) { Restart-Proxy }
+      if ($p.ExitCode -eq 0 -or $wasRunning) { Restart-Proxy }
       $script:SkipPause = $true
     }
     '4' {

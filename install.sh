@@ -922,8 +922,11 @@ if [ "$INSTALLED" = 1 ] && [ "$ACTION" != update ] && [ "$ARGC" = 0 ] && [ "$TTY
       1) show_details ;;
       2) control_proxy || continue ;;
       3) section "Sign in to Google Gemini Web"
+         # The running proxy keeps each account's browser profile open: pause it during sign-in.
+         was_running=0
+         if service_installed && service_running; then was_running=1; note "pausing the proxy while you sign in..."; pause_service >/dev/null 2>&1 || true; fi
          set +e; node "$INSTALL_DIR/src/accounts.mjs" --menu-signin </dev/tty; code=$?; set -e
-         if [ "$code" = 0 ]; then restart_checked; fi
+         if [ "$code" = 0 ] || [ "$was_running" = 1 ]; then restart_checked; fi
          continue ;;
       4) set +e; node "$INSTALL_DIR/src/accounts.mjs" --interactive </dev/tty; code=$?; set -e
          if [ "$code" = 0 ]; then

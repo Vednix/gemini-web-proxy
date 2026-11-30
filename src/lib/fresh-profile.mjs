@@ -9,7 +9,18 @@ import { interactiveSignIn } from './browser-signin.mjs';
  */
 export async function signInWithFreshProfile(cfg, signIn = interactiveSignIn, opts = {}) {
   const old = existsSync(cfg.profileDir) ? `${cfg.profileDir}.old-${Date.now()}` : null;
-  if (old) renameSync(cfg.profileDir, old);
+  if (old) {
+    try {
+      renameSync(cfg.profileDir, old);
+    } catch (err) {
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(err?.code)) throw err;
+      // Windows refuses to move a folder a running Chrome still holds (the proxy's own browser).
+      throw new Error(
+        `The browser profile of "${cfg.accountId}" is still open (usually by the running proxy). ` +
+          'Stop the proxy (menu 2) or close that Chrome, then sign in again.',
+      );
+    }
+  }
   try {
     const res = await signIn(cfg, opts);
     if (old) rmSync(old, { recursive: true, force: true });

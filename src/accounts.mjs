@@ -41,7 +41,8 @@ function summarizeAccounts(configDir) {
     return {
       accountId,
       email: session?.email || catalog?.email || null,
-      authenticated: Boolean(session?.cookies?.length),
+      authenticated: Boolean(session?.cookies?.length) && session?.expired !== true,
+      expired: session?.expired === true,
       sessionUpdatedAt: session?.updatedAt || null,
       tier: catalog?.tier || tracker.state.tier || null,
       unlockedModelsCount: (catalog?.models || []).filter((m) => m.unlocked !== false).length,
@@ -101,16 +102,58 @@ async function joinPoolAfterSignIn(rl, targetId, configDir) {
   }
 }
 
+/**
+ * Ask Google whether a saved session still works (cookies on disk prove nothing: Google can revoke
+ * them, e.g. after the session was used from another machine). 'active' | 'signed_out' |
+ * 'unverified' (network trouble: nothing is written) | 'none'.
+ */
+async function checkSessionLive(accountId) {
+  const cfg = loadConfig(process.env, { account: accountId });
+  const session = readJsonSafe(cfg.sessionFile);
+  if (!session?.cookies?.length) return 'none';
+  try {
+    const account = await fetchAccountStatus(session, 'en', 12000);
+    const catalog = parseAccountModels(account.otAQ7b, account.jSf9Qc);
+    if (session.expired) {
+      delete session.expired;
+      writeSecretJson(cfg.sessionFile, session);
+    }
+    const previous = readJsonSafe(cfg.modelsCacheFile) || {};
+    const email = account.email || session.email || previous.email;
+    const accountName = account.accountName || session.accountName || previous.accountName;
+    if (email) catalog.email = email;
+    if (accountName) catalog.accountName = accountName;
+    writeSecretJson(cfg.modelsCacheFile, catalog);
+    return 'active';
+  } catch (err) {
+    if (!/bootstrap tokens|logged out|signed out/i.test(String(err?.message))) return 'unverified';
+    session.expired = true;
+    writeSecretJson(cfg.sessionFile, session);
+    return 'signed_out';
+  }
+}
+
 async function runMenuSignIn(baseConfig) {
   const rl = lineReader();
   let changed = false;
   try {
+    ui.section('Sign-in & Session Status');
+    console.log(ui.dim('   checking each session with Google...'));
+    const live = {};
+    for (const id of listConfiguredAccountIds(baseConfig.configDir)) live[id] = await checkSessionLive(id);
     const summaries = summarizeAccounts(baseConfig.configDir);
 
-    ui.section('Sign-in & Session Status');
     for (let i = 0; i < summaries.length; i++) {
       const a = summaries[i];
-      const auth = a.authenticated ? ui.green('active session') : ui.yellow('expired / not signed in');
+      const state = live[a.accountId];
+      const auth =
+        state === 'active'
+          ? ui.green('active session')
+          : state === 'signed_out'
+            ? ui.red('signed out by Google - sign in again')
+            : state === 'unverified'
+              ? ui.yellow('could not reach Google to verify')
+              : ui.yellow('not signed in');
       const emailPart = a.email ? ` (${a.email})` : '';
       const five = a.quota?.fiveHour;
       const quotaPart = five ? `  5h=${five.remaining}/${five.total}` : '';

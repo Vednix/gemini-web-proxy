@@ -332,6 +332,12 @@ export class BrowserEngine {
     // Refresh stored session cookies transparently on browser startup
     try {
       const session = await extractSessionFromCdp(this.browserCdp);
+      // Revoked cookies stay in the profile: never let a refresh hide that Google signed us out.
+      this.signedOut = await this.tabs[0]?._isSignedOut?.();
+      if (this.signedOut) {
+        session.expired = true;
+        this.log.warn('Gemini shows "Sign in": Google signed this account out. Sign in again (menu 3).');
+      }
       writeSecretJson(this.config.sessionFile, session);
     } catch (err) {
       this.log.warn('Session refresh during BrowserEngine start skipped:', err.message);

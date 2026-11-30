@@ -35,3 +35,25 @@ test('signInWithFreshProfile replaces the profile on success and restores it on 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a profile still held open gets an actionable error instead of a raw EPERM', { skip: process.platform !== 'win32' }, async () => {
+  const { openSync, closeSync } = await import('node:fs');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gwp-fresh-busy-'));
+  const profileDir = path.join(dir, 'browser-profile');
+  mkdirSync(profileDir);
+  const fd = openSync(path.join(profileDir, 'lockfile'), 'w');
+  try {
+    let called = false;
+    await assert.rejects(
+      signInWithFreshProfile({ profileDir, accountId: 'work' }, async () => {
+        called = true;
+      }),
+      /profile of "work" is still open .*Stop the proxy/,
+    );
+    assert.equal(called, false, 'sign-in never starts on a locked profile');
+    assert.ok(existsSync(profileDir), 'profile left in place');
+  } finally {
+    closeSync(fd);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
