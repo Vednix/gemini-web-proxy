@@ -824,6 +824,16 @@ function Show-Menu {
       }
     }
   } catch {}
+  if ($running) {
+    try {
+      $healthNow = Invoke-RestMethod -UseBasicParsing -TimeoutSec 2 -Uri "http://127.0.0.1:${menuPort}/health"
+      foreach ($acct in @($healthNow.accounts)) {
+        if ($acct -and $acct.degraded) {
+          Write-Host "   [!] Account '$($acct.accountId)' stalled $($acct.recentStalls) times in 30 min: pick 3 and answer y to 'Start from a clean browser profile?'" -ForegroundColor Yellow
+        }
+      }
+    } catch {}
+  }
   Section 'Use it'
   Option '1' 'Show how to connect your apps & AI routers'
   Option '2' 'Start, restart or stop the proxy'

@@ -219,9 +219,22 @@ async function main() {
   check(
     proxyHealth.running,
     `proxy listening on ${config.host}:${config.port}`,
-    proxyHealth.running ? `account=${proxyHealth.accountId}, activeBrowsers=${proxyHealth.activeBrowsers}` : proxyHealth.error,
+    proxyHealth.running
+      ? `accounts=${(proxyHealth.accountIds || [proxyHealth.accountId]).join(',')}, activeBrowsers=${proxyHealth.activeBrowsers}`
+      : proxyHealth.error,
     'Start the proxy from the menu or run `node src/proxy.mjs`',
   );
+
+  // Repeated stalls on one account (measured 2026-11-30) mean an aged profile; only a
+  // clean-profile re-sign-in fixed it (resetting site data did not).
+  for (const acct of proxyHealth.running ? proxyHealth.accounts || [] : []) {
+    check(
+      !acct.degraded,
+      `account "${acct.accountId}" replies normally`,
+      acct.degraded ? `${acct.recentStalls} stalled replies in the last 30 min` : `${acct.recentStalls || 0} stalls in the last 30 min`,
+      'Sign in again with a clean profile: menu 3, answer "y" to "Start from a clean browser profile?"',
+    );
+  }
 
   check(
     Boolean(config.apiKey) || isLoopbackHost(config.host),
