@@ -432,7 +432,8 @@ function Get-AccountSummary {
               $items += "$($dir.Name) (${em}session expired)"
             } else {
               $t = if ($c -and $c.tier) { $c.tier } else { 'signed in' }
-              $items += "$($dir.Name) (${em}${t})"
+              $q = if ($c -and $c.quota -and $c.quota.fiveHour) { ", 5h $($c.quota.fiveHour.remaining)/$($c.quota.fiveHour.total)" } else { '' }
+              $items += "$($dir.Name) (${em}${t}${q})"
             }
           }
         } catch {}
