@@ -821,8 +821,19 @@ class GeminiTab {
    */
   async _selectAspectRatio(ratio) {
     const want = String(ratio).trim();
-    // The chip reads "Aspect ratio" (icon glyph eats the "s") until a ratio is picked, then "1:1"
-    // with aria-label "Aspect ratio, 1:1".
+    // The chip's aria-label names the active ratio: "Aspect ratio, 1:1" for images,
+    // "Aspect ratio, Landscape (16:9)" for video. Before a pick it reads "Aspect ratio".
+    const chipShows = async () =>
+      Boolean(
+        await this._eval(`((want) => [...document.querySelectorAll('button')].some((b) => {
+          const r = b.getBoundingClientRect();
+          if (!(r.width > 0 && r.height > 0)) return false;
+          const aria = (b.getAttribute('aria-label') || '').toLowerCase().replace(/\\s+/g, '');
+          return (aria.includes('aspect') || aria.includes('propor')) && (aria.endsWith(want) || aria.includes('(' + want + ')'));
+        }))(${JSON.stringify(want)})`).catch(() => false),
+      );
+    if (await chipShows()) return true;
+
     const chipRect = await this._eval(`(() => {
       const b = [...document.querySelectorAll('button')].find((el) => {
         const r = el.getBoundingClientRect();
@@ -841,7 +852,11 @@ class GeminiTab {
           const r = el.getBoundingClientRect();
           return r.width > 0 && r.height > 0;
         });
-        const target = items.find((el) => (el.innerText || '').replace(/\\s+/g, '').trim() === want);
+        // Images label options "1:1"; video labels them "Landscape (16:9)" / "Portrait (9:16)".
+        const target = items.find((el) => {
+          const t = (el.innerText || '').replace(/\\s+/g, '');
+          return t === want || t.includes('(' + want + ')');
+        });
         if (!target) return items.length ? { missing: true } : null;
         const r = target.getBoundingClientRect();
         return {
@@ -873,15 +888,11 @@ class GeminiTab {
       await this._dismissOverlays();
       await sleep(150);
     }
-    // After a pick the chip itself turns into the ratio (aria-label "Aspect ratio, 1:1").
-    const confirmed = Boolean(
-      await this._eval(`((want) => [...document.querySelectorAll('button')].some((b) => {
-        const r = b.getBoundingClientRect();
-        if (!(r.width > 0 && r.height > 0)) return false;
-        const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-        return (aria.includes('aspect') || aria.includes('propor')) && aria.replace(/\\s+/g, '').endsWith(want);
-      }))(${JSON.stringify(want)})`).catch(() => false),
-    );
+    let confirmed = false;
+    for (let i = 0; i < 8 && !confirmed; i++) {
+      confirmed = await chipShows();
+      if (!confirmed) await sleep(200);
+    }
     this.log.debug(`Aspect ratio ${want}: ${confirmed ? 'selected' : 'not confirmed'}`);
     return confirmed;
   }
