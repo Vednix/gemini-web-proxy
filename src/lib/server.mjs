@@ -180,6 +180,7 @@ async function runTurnWithImageFallback({
       if (stalled) {
         stallRetried = true;
         recordSlotStall(activeSlot);
+        activeSlot.usageTracker?.recordStall?.(currentModel?.id, err.waitedMs);
         const stalledOn = activeSlot.accountId;
         activeSlot = pickStallAlternate(pool, activeSlot) || activeSlot;
         const fallback = resolveStallFallback(config, activeSlot, currentModel);
@@ -242,7 +243,7 @@ function pickStallAlternate(pool, current) {
   return candidates[0] || null;
 }
 
-function logChatSummary(logger, config, modelLabel, accountId, parsed) {
+function logChatSummary(logger, config, modelLabel, accountId, parsed, timings = null) {
   if (parsed.toolCalls.length > 0) {
     const toolSummary = parsed.toolCalls
       .map((tc) =>
@@ -251,10 +252,21 @@ function logChatSummary(logger, config, modelLabel, accountId, parsed) {
           : `${tc.function.name}(${String(tc.function.arguments || '').length} characters)`,
       )
       .join(' | ');
-    logger.info(`<- chat ${modelLabel} (${accountId}) • <- tools: ${toolSummary}`);
+    logger.info(`<- chat ${modelLabel} (${accountId})${formatTimings(timings)} • <- tools: ${toolSummary}`);
   } else {
-    logger.info(`<- chat ${modelLabel} (${accountId}) • text: ${excerpt(parsed.content, 120, config.logContent)}`);
+    logger.info(`<- chat ${modelLabel} (${accountId})${formatTimings(timings)} • text: ${excerpt(parsed.content, 120, config.logContent)}`);
   }
+}
+
+/** " [setup 1.2s, send 0.4s, gemini 5.1s]": where a turn spent its time (empty when unknown). */
+export function formatTimings(timings) {
+  if (!timings) return '';
+  const s = (ms) => `${(ms / 1000).toFixed(1)}s`;
+  const parts = [];
+  if (timings.setupMs != null) parts.push(`setup ${s(timings.setupMs)}`);
+  if (timings.sendMs != null) parts.push(`send ${s(timings.sendMs)}`);
+  if (timings.geminiMs != null) parts.push(`gemini ${s(timings.geminiMs)}`);
+  return parts.length ? ` [${parts.join(', ')}]` : '';
 }
 
 function warnIfSilentDowngrade(logger, resolvedModel, turn, accountId, catalog) {
@@ -510,6 +522,8 @@ export function createProxyServer({
             recentStalls: a.recentStalls,
             // Repeated stalls usually mean an aged profile: re-sign in with a clean profile (menu 3).
             degraded: a.degraded,
+            // Send-to-first-content over the last 20 chat turns (persisted in usage.json).
+            latency: a.latency || null,
             tabsOpen: a.tabsOpen,
             maxTabs: a.maxTabs,
             fiveHour: a.quota?.fiveHour
@@ -917,7 +931,7 @@ export function createProxyServer({
               }
 
               warnIfSilentDowngrade(logger, resolvedModel, finalTurn, slot.accountId, catalog);
-              logChatSummary(logger, config, logLabel, slot.accountId, parsed);
+              logChatSummary(logger, config, logLabel, slot.accountId, parsed, finalTurn.timings);
               const textToks = estimateTextTokens(finalText);
               const reasonToks = estimateTextTokens(totalThoughts);
               const completionTokens = textToks + reasonToks;
@@ -931,6 +945,7 @@ export function createProxyServer({
                 completionTokens,
                 reasoningTokens: reasonToks,
                 isToolCall: parsed.toolCalls.length > 0,
+                timings: finalTurn.timings || null,
               });
               scheduleQuotaRefresh(slot);
 
@@ -1032,7 +1047,7 @@ export function createProxyServer({
           }
 
           warnIfSilentDowngrade(logger, resolvedModel, turn, slot.accountId, catalog);
-          logChatSummary(logger, config, logLabel, slot.accountId, parsed);
+          logChatSummary(logger, config, logLabel, slot.accountId, parsed, turn.timings);
           const textToks = estimateTextTokens(turn.text);
           const reasonToks = estimateTextTokens(turn.thoughts);
           const completionTokens = textToks + reasonToks;
@@ -1046,6 +1061,7 @@ export function createProxyServer({
             completionTokens,
             reasoningTokens: reasonToks,
             isToolCall: parsed.toolCalls.length > 0,
+            timings: turn.timings || null,
           });
           scheduleQuotaRefresh(slot);
 

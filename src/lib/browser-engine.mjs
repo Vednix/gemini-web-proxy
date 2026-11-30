@@ -50,6 +50,7 @@ export function createNoResponseError(model, waitedMs) {
   );
   err.code = 'gemini_no_response';
   err.errorCode = 'gemini_no_response';
+  err.waitedMs = waitedMs;
   err.errorType = 'server_error';
   err.statusCode = 503;
   return err;
@@ -1095,6 +1096,7 @@ class GeminiTab {
       await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter' });
       await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter' });
     }
+    const clickedAt = Date.now();
 
     // Verify composer submitted within 1.5s; if still sitting with text, press Enter once cleanly
     await new Promise((r) => setTimeout(r, 400));
@@ -1115,6 +1117,7 @@ class GeminiTab {
         await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter' });
       }
     }
+    return clickedAt;
   }
 
   async _scrapeDomMediaUrls() {
@@ -1322,6 +1325,9 @@ class GeminiTab {
         throw new Error('Request aborted before starting generation');
       }
 
+      // Phase timings (ms): setup = fresh chat + model/tool selection + uploads, send = prompt
+      // insertion until Send was clicked, gemini = Send click until first content.
+      const turnStartedAt = Date.now();
       try {
         await this._prepareConversation(conversationId, temporaryChat);
         let modelOk = await this._selectModelAndThinking(model);
@@ -1364,8 +1370,16 @@ class GeminiTab {
       let seenTurnData = false;
       let seenContent = false;
       let firstFrameMs = null;
+      let sendClickedAt = null;
+      let firstContentAt = null;
       const mediaUrls = new Set();
       const sentAt = Date.now();
+      const timingsNow = () => ({
+        setupMs: sentAt - turnStartedAt,
+        sendMs: sendClickedAt ? sendClickedAt - sentAt : null,
+        geminiMs: firstContentAt && sendClickedAt ? Math.max(0, firstContentAt - sendClickedAt) : null,
+        totalMs: Date.now() - turnStartedAt,
+      });
       const firstFrameWindow = contentWatchdogWindow(firstFrameTimeoutMs, { tool, promptChars: String(prompt || '').length });
       // Media-tool replies (e.g. Veo's "at full capacity" or "generating your video") do not always
       // arrive in a frame shape the decoder reads, so media turns also watch the page itself.
@@ -1414,6 +1428,7 @@ class GeminiTab {
             servedModelNumber,
             servedThinkingLevel,
             firstFrameMs,
+            timings: timingsNow(),
             mediaUrls: [...mediaUrls],
           });
         };
@@ -1486,7 +1501,8 @@ class GeminiTab {
                 }
                 if (!seenContent && (frame.text || frame.thoughts || frame.finished || frame.mediaUrls?.length)) {
                   seenContent = true;
-                  firstFrameMs = Date.now() - sentAt;
+                  firstContentAt = Date.now();
+                  firstFrameMs = firstContentAt - sentAt;
                   this.log.debug(`First Gemini content after ${firstFrameMs}ms`);
                 }
 
@@ -1544,7 +1560,9 @@ class GeminiTab {
         };
 
         this.activeTurn = turnController;
-        this._insertPromptAndSend(prompt).catch(fail);
+        this._insertPromptAndSend(prompt).then((clickedAt) => {
+          sendClickedAt = clickedAt || Date.now();
+        }, fail);
 
         if (tool) {
           let stableHits = 0;

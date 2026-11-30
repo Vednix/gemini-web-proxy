@@ -3,6 +3,14 @@ import { writeSecretJson } from './env.mjs';
 
 const MAX_RECENT_REQUESTS = 50;
 const MAX_QUOTA_SNAPSHOTS = 30;
+// Long-lived per-account latency history (one entry per chat turn or stall) so a profile that
+// slowly degrades can be traced back to when it started (scripts/latency-report.mjs).
+const MAX_LATENCY_LOG = 1000;
+
+function percentile(sorted, p) {
+  if (!sorted.length) return null;
+  return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
+}
 
 function emptyState(accountId = 'default') {
   return {
@@ -30,6 +38,7 @@ function emptyState(accountId = 'default') {
     byModel: {},
     quotaSnapshots: [],
     recentRequests: [],
+    latencyLog: [],
   };
 }
 
@@ -43,6 +52,7 @@ export class UsageTracker {
     if (!this.state.byModel) this.state.byModel = {};
     if (!Array.isArray(this.state.quotaSnapshots)) this.state.quotaSnapshots = [];
     if (!Array.isArray(this.state.recentRequests)) this.state.recentRequests = [];
+    if (!Array.isArray(this.state.latencyLog)) this.state.latencyLog = [];
     this.state.accountId = accountId;
   }
 
@@ -67,6 +77,7 @@ export class UsageTracker {
     reasoningTokens = 0,
     isToolCall = false,
     errorCode = null,
+    timings = null,
   } = {}) {
     const t = this.state.totals;
     t.requests += 1;
@@ -115,12 +126,42 @@ export class UsageTracker {
       reasoningTokens: Number(reasoningTokens) || 0,
       isToolCall: Boolean(isToolCall),
       ...(errorCode ? { errorCode } : {}),
+      ...(timings ? { timings } : {}),
     });
     if (this.state.recentRequests.length > MAX_RECENT_REQUESTS) {
       this.state.recentRequests.length = MAX_RECENT_REQUESTS;
     }
+    if (timings && timings.geminiMs != null) {
+      this._pushLatency({ model: modelKey, setupMs: timings.setupMs, geminiMs: timings.geminiMs });
+    }
 
     this._persist();
+  }
+
+  _pushLatency(entry) {
+    this.state.latencyLog.push({ ts: new Date().toISOString(), ...entry });
+    if (this.state.latencyLog.length > MAX_LATENCY_LOG) {
+      this.state.latencyLog.splice(0, this.state.latencyLog.length - MAX_LATENCY_LOG);
+    }
+  }
+
+  /** A turn that Gemini accepted but never answered (content watchdog fired). */
+  recordStall(model = 'unknown', waitedMs = 0) {
+    this._pushLatency({ model: String(model || 'unknown'), stalled: true, waitedMs: Math.round(Number(waitedMs) || 0) });
+    this._persist();
+  }
+
+  /** Median / p90 Send-to-first-content over the last `samples` turns, and stalls among them. */
+  latencySummary(samples = 20) {
+    const recent = this.state.latencyLog.slice(-samples);
+    const answered = recent.filter((e) => !e.stalled && e.geminiMs != null).map((e) => e.geminiMs).sort((a, b) => a - b);
+    return {
+      samples: recent.length,
+      stalls: recent.filter((e) => e.stalled).length,
+      medianGeminiMs: percentile(answered, 0.5),
+      p90GeminiMs: percentile(answered, 0.9),
+      lastAt: recent.length ? recent[recent.length - 1].ts : null,
+    };
   }
 
   recordQuotaSnapshot(quota, tier = null) {
