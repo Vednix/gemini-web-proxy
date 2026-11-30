@@ -105,10 +105,15 @@ export const MAX_TABS_PER_ACCOUNT = 6;
 export const CHROME_BASE_GB = 1.05;
 export const EXTRA_TAB_GB = 0.3;
 
-export function clampTabsPerAccount(raw) {
+export function clampTabsPerAccount(raw, fallback = DEFAULT_TABS_PER_ACCOUNT) {
   const n = Math.floor(Number(raw));
-  if (!Number.isFinite(n) || n < 1) return DEFAULT_TABS_PER_ACCOUNT;
+  if (!Number.isFinite(n) || n < 1) return fallback;
   return Math.min(MAX_TABS_PER_ACCOUNT, n);
+}
+
+/** Default tabs per account when none is configured: 1 on machines under 4 GB RAM (each extra tab ~0.3 GB). */
+export function recommendTabsPerAccount(totalMemBytes = os.totalmem()) {
+  return (Number(totalMemBytes) || 0) / 1073741824 < 4 ? 1 : DEFAULT_TABS_PER_ACCOUNT;
 }
 
 export function logLevelFrom(env = process.env) {
@@ -146,13 +151,18 @@ export function loadConfig(env = process.env, overrides = {}) {
   const stallFallbackRaw = String(
     env.GEMINI_WEB_STALL_FALLBACK ?? fileConfig.stallFallback ?? 'gemini-4-hydrogen',
   ).trim();
+  // Unset browser/tab limits follow the machine's RAM: a 2 GB VM gets 1 browser with 1 tab
+  // (two warm Chromes there run out of memory); explicit settings always win.
+  const totalMem = overrides.totalMemBytes ?? os.totalmem();
+  const defaultMaxBrowsers = Math.min(2, recommendMaxActiveBrowsers(totalMem));
+  const defaultTabs = recommendTabsPerAccount(totalMem);
   const maxBrowsersRaw =
     overrides.maxActiveBrowsers ??
     env.GEMINI_WEB_MAX_ACTIVE_BROWSERS ??
     fileConfig.maxActiveBrowsers ??
-    2;
+    defaultMaxBrowsers;
   const idleMsRaw = env.GEMINI_WEB_BROWSER_IDLE_MS ?? fileConfig.browserIdleMs ?? 600000;
-  const tabsRaw = env.GEMINI_WEB_TABS_PER_ACCOUNT ?? fileConfig.tabsPerAccount ?? DEFAULT_TABS_PER_ACCOUNT;
+  const tabsRaw = env.GEMINI_WEB_TABS_PER_ACCOUNT ?? fileConfig.tabsPerAccount ?? defaultTabs;
 
   const rawAccounts = overrides.accounts ?? env.GEMINI_WEB_ACCOUNTS ?? fileConfig.accounts ?? '';
   const accountsList = Array.isArray(rawAccounts)
@@ -214,10 +224,11 @@ export function loadConfig(env = process.env, overrides = {}) {
       Number.isFinite(Number(firstFrameRaw)) && Number(firstFrameRaw) >= 0 ? Number(firstFrameRaw) : 90000,
     // Model retried once when the requested model never starts answering ("off" disables).
     stallFallback: /^(0|off|none|false|no)$/i.test(stallFallbackRaw) ? '' : stallFallbackRaw,
-    maxActiveBrowsers: Number.isFinite(Number(maxBrowsersRaw)) && Number(maxBrowsersRaw) > 0 ? Number(maxBrowsersRaw) : 2,
+    maxActiveBrowsers:
+      Number.isFinite(Number(maxBrowsersRaw)) && Number(maxBrowsersRaw) > 0 ? Number(maxBrowsersRaw) : defaultMaxBrowsers,
     browserIdleMs: Number.isFinite(Number(idleMsRaw)) && Number(idleMsRaw) >= 0 ? Number(idleMsRaw) : 600000,
     // Gemini tabs per account inside one Chromium: turns for the same account run in parallel up to this.
-    tabsPerAccount: clampTabsPerAccount(tabsRaw),
+    tabsPerAccount: clampTabsPerAccount(tabsRaw, defaultTabs),
     debug: env.GEMINI_WEB_DEBUG === '1' || fileConfig.debug === true,
   };
 }

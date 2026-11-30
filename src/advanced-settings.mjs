@@ -8,7 +8,7 @@
  */
 import { loadEnvFiles } from './lib/load-env.mjs';
 loadEnvFiles();
-import { clampTabsPerAccount, MAX_TABS_PER_ACCOUNT } from './lib/config.mjs';
+import { clampTabsPerAccount, MAX_TABS_PER_ACCOUNT, recommendTabsPerAccount } from './lib/config.mjs';
 import { envFilePath, writeEnvValues } from './lib/env.mjs';
 import { BACK, createTui, lineReader } from './lib/tui.mjs';
 
@@ -28,7 +28,7 @@ const SETTINGS = [
     key: 'GEMINI_WEB_TABS_PER_ACCOUNT',
     label: 'Parallel Gemini tabs per account',
     hint: `1-${MAX_TABS_PER_ACCOUNT}; each extra tab ~0.3 GB RAM and runs one more reply at the same time`,
-    show: (v) => String(clampTabsPerAccount(v ?? 2)),
+    show: (v) => String(clampTabsPerAccount(v ?? recommendTabsPerAccount())),
     parse: (input) => {
       const n = Number(input);
       return Number.isInteger(n) && n >= 1 && n <= MAX_TABS_PER_ACCOUNT ? String(n) : undefined;
