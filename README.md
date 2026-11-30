@@ -212,6 +212,7 @@ Optional configuration can be stored in `<configDir>/env` (`%APPDATA%\gemini-web
 | `GEMINI_WEB_CONFIG_DIR` | OS default | Override base config, session, profile, and Portable Chrome directory |
 | `GEMINI_WEB_CHROME_PATH` | _(auto)_ | Explicit Chrome/Chromium/Edge binary path |
 | `GEMINI_WEB_HEADLESS` | `1` | Set `0` to launch Chromium visibly for debugging |
+| `GEMINI_WEB_STEALTH` | `1` | Hide automation signals (webdriver, `HeadlessChrome` UA, 800x600 screen); `0` turns it off |
 | `GEMINI_WEB_TEMP_CHAT` | `1` | Set `0` to persist API turns in Gemini Web chat history |
 | `GEMINI_WEB_NO_SANDBOX` | `0` | Set `1` to add `--no-sandbox` on Linux (auto-enabled when running as root) |
 | `GEMINI_WEB_TIMEOUT_MS` | `300000` | Default per-turn generation timeout in milliseconds |
