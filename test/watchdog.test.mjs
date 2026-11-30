@@ -106,3 +106,13 @@ test('video helpers recognise the interim Veo reply and Veo download URLs', asyn
   assert.equal(isVideoUrl('https://contribution.usercontent.google.com/download?c=abc&filename=video.mp4'), true);
   assert.equal(isVideoUrl('https://lh3.googleusercontent.com/abc=s2048'), false);
 });
+
+test('Veo "full capacity" replies map to a retryable 503, not a policy refusal', async () => {
+  const { classifyMediaRefusal } = await import('../src/lib/refusal.mjs');
+  const err = classifyMediaRefusal(
+    "I'm sorry, I'm experiencing unusually high traffic right now generating videos and am at full capacity. Please try again later.",
+    'video',
+  );
+  assert.equal(err.statusCode, 503);
+  assert.equal(err.errorCode, 'gemini_capacity');
+});

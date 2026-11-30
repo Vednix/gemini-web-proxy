@@ -2,6 +2,19 @@ export function classifyMediaRefusal(turnText, mediaKind = 'image') {
   const msg = String(turnText || '').trim();
   const label = mediaKind === 'video' ? 'video' : 'image';
 
+  // Capacity, not quota or policy: "I'm experiencing unusually high traffic right now generating
+  // videos and am at full capacity. Please try again later." (seen live 2026-11-30).
+  if (/full capacity|unusually high traffic|high demand|muita demanda|capacidade m[aá]xima|alto tr[aá]fego/i.test(msg)) {
+    const err = new Error(
+      `Gemini ${label} generation is at full capacity right now; retry later.${msg ? ` Gemini response: ${msg.slice(0, 400)}` : ''}`,
+    );
+    err.statusCode = 503;
+    err.errorType = 'server_error';
+    err.errorCode = 'gemini_capacity';
+    err.geminiMessage = msg;
+    return err;
+  }
+
   if (/reached your limit|usage limit|quota|try again later|too many requests|atingiu o limite|limite de uso/i.test(msg)) {
     const err = new Error(
       `Gemini ${label} generation quota reached.${msg ? ` Gemini response: ${msg.slice(0, 400)}` : ''}`,

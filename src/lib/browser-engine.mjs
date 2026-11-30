@@ -1354,15 +1354,22 @@ class GeminiTab {
       const mediaUrls = new Set();
       const sentAt = Date.now();
       const firstFrameWindow = contentWatchdogWindow(firstFrameTimeoutMs, { tool, promptChars: String(prompt || '').length });
+      // Media-tool replies (e.g. Veo's "at full capacity" or "generating your video") do not always
+      // arrive in a frame shape the decoder reads, so media turns also watch the page itself.
+      const domRepliesBefore = tool
+        ? Number(await this._eval(`document.querySelectorAll('model-response').length`).catch(() => 0)) || 0
+        : 0;
 
       const turnPromise = new Promise((resolve, reject) => {
         let settled = false;
         let finishGraceTimer = null;
         let firstFrameTimer = null;
+        let domTimer = null;
 
         const cleanup = () => {
           if (finishGraceTimer) clearTimeout(finishGraceTimer);
           if (firstFrameTimer) clearTimeout(firstFrameTimer);
+          if (domTimer) clearInterval(domTimer);
           clearTimeout(overallTimer);
           signal?.removeEventListener('abort', onAbort);
           if (this.activeTurn === turnController) {
@@ -1525,6 +1532,36 @@ class GeminiTab {
 
         this.activeTurn = turnController;
         this._insertPromptAndSend(prompt).catch(fail);
+
+        if (tool) {
+          let stableHits = 0;
+          domTimer = setInterval(async () => {
+            if (settled) return;
+            const st = await this._eval(`(() => {
+              const replies = document.querySelectorAll('model-response');
+              const last = replies[replies.length - 1];
+              const body = last ? last.querySelector('message-content') || last : null;
+              return {
+                count: replies.length,
+                stop: Boolean(document.querySelector('button[aria-label*="Stop" i], button[aria-label*="Parar" i]')),
+                text: body ? (body.innerText || '').trim().slice(0, 2000) : '',
+                media: last ? last.querySelectorAll('img, video').length : 0,
+              };
+            })()`).catch(() => null);
+            if (!st || settled) return;
+            if (st.count > domRepliesBefore && !st.stop && (st.text || st.media > 0)) {
+              stableHits += 1;
+              if (stableHits >= 2) {
+                if (!prevText && st.text) prevText = st.text;
+                if (!seenContent) firstFrameMs = Date.now() - sentAt;
+                this.log.debug(`Media turn completed from the page (${st.media} media, ${st.text.length} chars)`);
+                void completeSuccess();
+              }
+            } else {
+              stableHits = 0;
+            }
+          }, 3000);
+        }
       });
 
       let result;
