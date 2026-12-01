@@ -62,6 +62,16 @@ export function createNoResponseError(model, waitedMs) {
   return err;
 }
 
+/**
+ * DevTools timeout for a turn with a prompt of `chars` characters. Agent prompts (Codex, OpenCode)
+ * run to hundreds of KB; on a machine without a GPU the page's main thread stays busy pasting and
+ * rendering them for longer than the default 20 s, and any page call made meanwhile timed out
+ * ("CDP call timed out (20000ms): Runtime.evaluate", seen live). 20 s + 3 s per 10k chars, max 4 min.
+ */
+export function scaledCdpTimeoutMs(chars) {
+  return Math.min(240000, 20000 + Math.ceil((Number(chars) || 0) / 10000) * 3000);
+}
+
 /** Google signed the account out of Gemini (cookies revoked, e.g. after use on another device). */
 export function createSignedOutError(accountId = 'default') {
   const err = new Error(
@@ -1371,7 +1381,7 @@ class GeminiTab {
     // Agent prompts (Codex, OpenCode) run to hundreds of KB; on a machine without a GPU the editor
     // needs far longer than the default 20 s CDP timeout to take them ("CDP call timed out
     // (20000ms): Input.insertText", seen live on a VM), so the timeout grows with the size.
-    const sizeTimeoutMs = Math.min(240000, 20000 + Math.ceil(text.length / 10000) * 3000);
+    const sizeTimeoutMs = scaledCdpTimeoutMs(text.length);
     const editorHasPrompt = () =>
       this._eval(
         `(() => { const e = document.querySelector('.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"]'); return (e?.innerText || '').trim().length; })()`,
@@ -1631,6 +1641,22 @@ class GeminiTab {
   }
 
   async runTurn(options = {}) {
+    // Widen every page call for the whole turn, not only the paste: after a huge paste the page
+    // keeps rendering it, and checks such as "did Send take?" waited behind that work.
+    const cdp = this.pageCdp;
+    const promptChars = String(options.prompt || '').length;
+    if (cdp) cdp.defaultTimeoutMs = scaledCdpTimeoutMs(promptChars);
+    try {
+      return await this._runTurnInner(options);
+    } catch (err) {
+      if (err && typeof err === 'object' && err.promptChars == null) err.promptChars = promptChars;
+      throw err;
+    } finally {
+      if (cdp) cdp.defaultTimeoutMs = undefined;
+    }
+  }
+
+  async _runTurnInner(options = {}) {
     const {
       model = null,
       prompt = '',
@@ -1719,6 +1745,7 @@ class GeminiTab {
         sendMs: sendClickedAt ? sendClickedAt - sentAt : null,
         geminiMs: firstContentAt && sendClickedAt ? Math.max(0, firstContentAt - sendClickedAt) : null,
         totalMs: Date.now() - turnStartedAt,
+        promptChars: String(prompt || '').length,
       });
       const firstFrameWindow = contentWatchdogWindow(firstFrameTimeoutMs, { tool, promptChars: String(prompt || '').length });
       // Media-tool replies (e.g. Veo's "at full capacity" or "generating your video") do not always

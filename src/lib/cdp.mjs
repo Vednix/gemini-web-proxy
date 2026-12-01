@@ -141,7 +141,8 @@ export class CdpClient {
     });
   }
 
-  send(method, params = {}, timeoutMs = 20000) {
+  // defaultTimeoutMs lets the engine widen every call during a turn with a huge prompt.
+  send(method, params = {}, timeoutMs = this.defaultTimeoutMs || 20000) {
     if (this.closed) {
       return Promise.reject(new Error(`Cannot send ${method}: CDP connection is closed`));
     }

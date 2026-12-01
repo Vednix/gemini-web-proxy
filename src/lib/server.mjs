@@ -277,6 +277,10 @@ export function formatTimings(timings) {
   if (!timings) return '';
   const s = (ms) => `${(ms / 1000).toFixed(1)}s`;
   const parts = [];
+  if (timings.promptChars != null) {
+    const c = timings.promptChars;
+    parts.push(`prompt ${c >= 1000 ? `${Math.round(c / 1000)}k` : c} chars`);
+  }
   if (timings.setupMs != null) {
     const split =
       timings.prepareMs != null && timings.selectMs != null
@@ -1140,7 +1144,7 @@ export function createProxyServer({
       const safeErrMsg = config?.logContent
         ? err?.stack || err?.message
         : String(err?.message || 'Internal proxy error').replace(/(Reason:\s+).*$/, '$1[conversation text hidden]');
-      logger.error(`${method} ${pathname} error: ${safeErrMsg}`);
+      logger.error(`${method} ${pathname} error: ${safeErrMsg}${err?.promptChars ? ` (prompt ${Math.round(err.promptChars / 1000)}k chars)` : ''}`);
       if (!res.headersSent) {
         sendError(res, err);
       } else if (!res.writableEnded) {
