@@ -15,7 +15,7 @@ import { clampTabsPerAccount, readJsonSafe } from './config.mjs';
 import { ensurePrivateDir, writeSecretJson } from './env.mjs';
 import { httpsRequest } from './http.mjs';
 import { createLogger } from './log.mjs';
-import { computeTextDelta, decodeStreamFrame, WebChannelStreamParser } from './proto.mjs';
+import { computeTextDelta, decodeAnyFrame, WebChannelStreamParser } from './proto.mjs';
 import { buildUserAgentOverride, readBrowserIdentity } from './stealth.mjs';
 
 const APP_URL = 'https://gemini.google.com/app?hl=en';
@@ -116,7 +116,7 @@ const PAGE_INTERCEPTOR_SCRIPT = `(() => {
   function isRpcUrl(url) {
     return typeof url === 'string' &&
       url.includes('geminiweb-pa.clients6.google.com') &&
-      url.includes('processSession') &&
+      (url.includes('processSession') || url.includes('executeGraphqlStream')) &&
       url.includes('RID=rpc');
   }
 
@@ -161,7 +161,7 @@ const PAGE_INTERCEPTOR_SCRIPT = `(() => {
       this.addEventListener('error', () => {
         emit({ kind: 'error', url, status: this.status || 0 });
       });
-    } else if (url.includes('geminiweb-pa.clients6.google.com') && url.includes('processSession') && this.__gpMethod === 'POST') {
+    } else if (url.includes('geminiweb-pa.clients6.google.com') && (url.includes('processSession') || url.includes('executeGraphqlStream')) && this.__gpMethod === 'POST') {
       this.addEventListener('loadend', () => {
         if (this.status >= 400) {
           emit({ kind: 'http_error', url, status: this.status, response: (this.responseText || '').slice(0, 400) });
@@ -1630,8 +1630,15 @@ class GeminiTab {
             if (event.kind === 'chunk' && event.chunk) {
               const items = parser.feed(event.chunk);
               for (const item of items) {
-                const frame = decodeStreamFrame(item.payload);
+                const frame = decodeAnyFrame(item.payload);
                 if (!frame) continue;
+                if (frame.errorMessage && !frame.text) {
+                  const err = new Error(`Gemini reported an error: ${frame.errorMessage}`);
+                  err.statusCode = 503;
+                  err.errorCode = 'gemini_error';
+                  fail(err);
+                  return;
+                }
                 if (frame.terminal) {
                   if (seenTurnData) {
                     void completeSuccess();

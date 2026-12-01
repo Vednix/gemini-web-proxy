@@ -202,6 +202,96 @@ export function stripCitationMarkers(text, { partial = false } = {}) {
   return out;
 }
 
+const MEDIA_HOST_RE = /googleusercontent\.com|ggpht\.com|lh3\.google|storage\.googleapis\.com/;
+
+function collectJsonMediaUrls(node, out, depth = 0) {
+  if (node == null || depth > 12) return;
+  if (typeof node === 'string') {
+    for (const m of node.matchAll(/https:\/\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]+/g)) {
+      if (MEDIA_HOST_RE.test(m[0])) out.add(m[0]);
+    }
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const v of node) collectJsonMediaUrls(v, out, depth + 1);
+    return;
+  }
+  if (typeof node === 'object') {
+    for (const v of Object.values(node)) collectJsonMediaUrls(v, out, depth + 1);
+  }
+}
+
+function thoughtsText(mr) {
+  const pick = (t) => {
+    if (t == null) return '';
+    if (typeof t === 'string') return t;
+    if (Array.isArray(t)) return t.map(pick).filter(Boolean).join('\n\n');
+    if (typeof t === 'object') return pick(t.text ?? t.content ?? t.summary ?? t.thoughts ?? t.parts ?? null);
+    return '';
+  };
+  const text = pick(mr?.thoughts) || pick(mr?.structuredThought);
+  return text || null;
+}
+
+/**
+ * Gemini's new UI (rolled out from 2026-12-01) streams replies over
+ * geminiweb-pa.clients6.google.com/v1/executeGraphqlStream: WebChannel frames whose payload is
+ * { subscriptionId, event: { payloadJson } } and payloadJson is JSON with data.generate
+ * { phase: ROUTED|STREAMING|COMPLETED, conversationId, requestId, turn.response { modelResponses[]
+ * { textResponse.text (cumulative markdown), thoughts, completeness }, finalResponse,
+ * modelAttributionName, thinkingLevel } }. Returns the same shape as decodeStreamFrame so the
+ * engine handles both UIs alike; null for frames that carry no turn data.
+ */
+export function decodeGraphqlFrame(payload) {
+  const json = payload?.event?.payloadJson;
+  if (typeof json !== 'string') return null;
+  let g;
+  try {
+    g = JSON.parse(json)?.data?.generate;
+  } catch {
+    return null;
+  }
+  if (!g || typeof g !== 'object') return null;
+  const resp = g.turn?.response || {};
+  const responses = Array.isArray(resp.modelResponses) ? resp.modelResponses : [];
+  const mr = responses.find((r) => r?.responseId && r.responseId === resp.selectedResponseId) || responses[0] || null;
+  const finished =
+    g.phase === 'COMPLETED' || (resp.finalResponse === true && mr?.completeness?.state === 'STATE_COMPLETE');
+  const rawText = mr?.textResponse?.text ?? (typeof mr?.markdownResponse === 'string' ? mr.markdownResponse : mr?.markdownResponse?.text) ?? null;
+  const mediaUrls = new Set();
+  if (mr) collectJsonMediaUrls(mr.attachments ?? null, mediaUrls);
+  if (mr) collectJsonMediaUrls(mr.clientImmersiveArtifactContents ?? null, mediaUrls);
+  if (resp.selectedParsedResponse) collectJsonMediaUrls(resp.selectedParsedResponse, mediaUrls);
+  let errorMessage = null;
+  if (g.error) errorMessage = typeof g.error === 'string' ? g.error : g.error.message || JSON.stringify(g.error).slice(0, 300);
+  else if (resp.responseFailed) errorMessage = typeof resp.responseFailed === 'string' ? resp.responseFailed : JSON.stringify(resp.responseFailed).slice(0, 300);
+  else if (resp.responseAborted) errorMessage = 'Gemini aborted the response';
+  return {
+    terminal: false,
+    graphql: true,
+    phase: g.phase || null,
+    cid: g.conversationId || null,
+    rid: g.requestId || null,
+    rcid: resp.selectedResponseId || mr?.responseId || null,
+    text: rawText == null ? null : stripCitationMarkers(rawText, { partial: !finished }),
+    thoughts: thoughtsText(mr),
+    finishCode: finished ? 2 : null,
+    finished,
+    mediaUrls: [...mediaUrls],
+    servedModelId: null,
+    servedModelLabel: resp.modelAttributionName || null,
+    servedModelNumber: null,
+    servedThinkingLevel: resp.thinkingLevel || null,
+    errorMessage,
+  };
+}
+
+/** Decode one WebChannel payload from either Gemini UI (base64 protobuf or GraphQL JSON). */
+export function decodeAnyFrame(payload) {
+  if (payload && typeof payload === 'object') return decodeGraphqlFrame(payload);
+  return decodeStreamFrame(payload);
+}
+
 export function decodeStreamFrame(base64Payload) {
   if (!base64Payload || base64Payload === 'noop' || base64Payload === 'CgA=') {
     return null;
