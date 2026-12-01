@@ -53,7 +53,7 @@ const SETTINGS = [
   },
   {
     key: 'GEMINI_WEB_TIMEOUT_MS',
-    label: 'Maximum time for one reply (seconds)',
+    label: 'Maximum wait for new reply output (seconds)',
     hint: '30-1800 (default 300)',
     show: (v) => (v === undefined ? '300' : String(Math.round(Number(v) / 1000))),
     parse: (input) => {

@@ -147,6 +147,7 @@ export function loadConfig(env = process.env, overrides = {}) {
   const portRaw = overrides.port ?? env.GEMINI_WEB_PORT ?? fileConfig.port ?? 4458;
   const port = Number(portRaw);
   const timeoutRaw = env.GEMINI_WEB_TIMEOUT_MS ?? fileConfig.requestTimeoutMs ?? 300000;
+  const maxTurnRaw = env.GEMINI_WEB_MAX_TURN_MS ?? fileConfig.maxTurnMs ?? 1800000;
   const firstFrameRaw = env.GEMINI_WEB_FIRST_FRAME_TIMEOUT_MS ?? fileConfig.firstFrameTimeoutMs ?? 90000;
   const stallFallbackRaw = String(
     env.GEMINI_WEB_STALL_FALLBACK ?? fileConfig.stallFallback ?? 'gemini-4-hydrogen',
@@ -220,6 +221,8 @@ export function loadConfig(env = process.env, overrides = {}) {
     stealth: (env.GEMINI_WEB_STEALTH ?? (fileConfig.stealth === false ? '0' : '1')) !== '0',
     temporaryChat: (env.GEMINI_WEB_TEMP_CHAT ?? (fileConfig.temporaryChat === false ? '0' : '1')) !== '0',
     requestTimeoutMs: Number.isFinite(Number(timeoutRaw)) && Number(timeoutRaw) > 0 ? Number(timeoutRaw) : 300000,
+    // requestTimeoutMs restarts on every new piece of output; maxTurnMs caps the whole turn.
+    maxTurnMs: Number.isFinite(Number(maxTurnRaw)) && Number(maxTurnRaw) > 0 ? Number(maxTurnRaw) : 1800000,
     // Cancel a turn when Gemini has not streamed a single frame (cid/rid/text) within this window.
     // 0 disables the watchdog (only requestTimeoutMs applies).
     firstFrameTimeoutMs:

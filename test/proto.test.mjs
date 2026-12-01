@@ -112,3 +112,13 @@ test('computeTextDelta computes clean incremental slices', () => {
     nextText: 'Hello world',
   });
 });
+
+test('a stream joined mid-frame resyncs on the next real frame instead of stalling', async () => {
+  const { WebChannelStreamParser } = await import('../src/lib/proto.mjs');
+  const parser = new WebChannelStreamParser();
+  const frame = JSON.stringify([[7, ['payload-ok']]]);
+  // The tail of an earlier frame starts with digits and a newline, which looked like a length
+  // prefix and made the parser wait for 98765 characters that never came.
+  const items = parser.feed(`98765\nrest of a frame from another stream"]]]\n${frame.length}\n${frame}`);
+  assert.deepEqual(items.map((i) => i.payload), ['payload-ok']);
+});

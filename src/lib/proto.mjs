@@ -378,6 +378,15 @@ export class WebChannelStreamParser {
 
       const expectedLen = Number(lenLine);
       const payloadStart = nlIdx + 1;
+      // A frame is a JSON array. Digits followed by anything else are text from the middle of a
+      // frame (a stream joined mid-way): skip the line instead of waiting for that many characters.
+      let p = payloadStart;
+      while (p < this.buffer.length && /\s/.test(this.buffer[p])) p++;
+      const firstChar = this.buffer[p];
+      if (firstChar !== undefined && firstChar !== '[') {
+        this.buffer = this.buffer.slice(nlIdx + 1);
+        continue;
+      }
       if (this.buffer.length - payloadStart < expectedLen) {
         break;
       }

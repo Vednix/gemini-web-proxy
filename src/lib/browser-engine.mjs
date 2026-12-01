@@ -176,7 +176,7 @@ export const PAUSE_INFINITE_ANIMATIONS_SCRIPT = `(() => {
   setInterval(pause, 3000);
 })();`;
 
-const PAGE_INTERCEPTOR_SCRIPT = `(() => {
+export const PAGE_INTERCEPTOR_SCRIPT = `(() => {
   if (window.__geminiProxyInstalled) return;
   window.__geminiProxyInstalled = true;
 
@@ -195,6 +195,9 @@ const PAGE_INTERCEPTOR_SCRIPT = `(() => {
     } catch {}
   }
 
+  // Each stream gets an id: the page can run several at once (an upload's and the reply's), and
+  // their length-prefixed frames must be parsed separately.
+  let streamSeq = 0;
   const OrigXHR = window.XMLHttpRequest;
   const origOpen = OrigXHR.prototype.open;
   const origSend = OrigXHR.prototype.send;
@@ -203,30 +206,76 @@ const PAGE_INTERCEPTOR_SCRIPT = `(() => {
     this.__gpUrl = typeof url === 'string' ? url : String(url || '');
     this.__gpMethod = method;
     this.__gpOffset = 0;
+    this.__gpSid = null;
     return origOpen.apply(this, arguments);
+  };
+
+  // The reply is read from responseText at the moment the page itself reads it. Gemini's
+  // WebChannel aborts each long poll as soon as it has parsed a complete frame, often inside the
+  // same readystatechange the proxy listens to: by the time the proxy's listener ran, the
+  // response was already reset, so the end of the frame (and the 'end' event) never arrived and
+  // big frames (a reply to a 1M-token prompt carries ~150k-char frames) were never complete.
+  const textDesc = Object.getOwnPropertyDescriptor(OrigXHR.prototype, 'responseText');
+  const readText = (xhr) => {
+    try {
+      return textDesc && textDesc.get ? textDesc.get.call(xhr) || '' : '';
+    } catch {
+      return '';
+    }
+  };
+  const flush = (xhr, full) => {
+    if (!xhr.__gpSid || xhr.__gpEnded) return;
+    if (full.length > xhr.__gpOffset) {
+      const chunk = full.slice(xhr.__gpOffset);
+      xhr.__gpOffset = full.length;
+      emit({ kind: 'chunk', url: xhr.__gpUrl, sid: xhr.__gpSid, chunk, readyState: xhr.readyState, status: xhr.status });
+    }
+  };
+  const finish = (xhr, aborted) => {
+    if (!xhr.__gpSid || xhr.__gpEnded) return;
+    xhr.__gpEnded = true;
+    emit({ kind: 'end', url: xhr.__gpUrl, sid: xhr.__gpSid, status: xhr.status, aborted: Boolean(aborted) });
+  };
+  if (textDesc && textDesc.get && textDesc.configurable) {
+    const origGet = textDesc.get;
+    Object.defineProperty(OrigXHR.prototype, 'responseText', {
+      configurable: true,
+      enumerable: textDesc.enumerable,
+      get: { responseText() {
+        const full = origGet.call(this);
+        if (this.__gpSid && typeof full === 'string') flush(this, full);
+        return full;
+      } }.responseText,
+    });
+  }
+  const origAbort = OrigXHR.prototype.abort;
+  OrigXHR.prototype.abort = function() {
+    if (this.__gpSid) {
+      flush(this, readText(this));
+      finish(this, true);
+    }
+    return origAbort.apply(this, arguments);
   };
 
   OrigXHR.prototype.send = function() {
     const url = this.__gpUrl || '';
     if (isRpcUrl(url)) {
-      emit({ kind: 'start', url });
+      const sid = 'x' + (++streamSeq);
+      this.__gpSid = sid;
+      this.__gpEnded = false;
+      emit({ kind: 'start', url, sid });
       this.addEventListener('readystatechange', () => {
         if (this.readyState === 3 || this.readyState === 4) {
-          try {
-            const full = this.responseText || '';
-            if (full.length > this.__gpOffset) {
-              const chunk = full.slice(this.__gpOffset);
-              this.__gpOffset = full.length;
-              emit({ kind: 'chunk', url, chunk, readyState: this.readyState, status: this.status });
-            }
-          } catch {}
-          if (this.readyState === 4) {
-            emit({ kind: 'end', url, status: this.status });
-          }
+          flush(this, readText(this));
+          if (this.readyState === 4) finish(this);
         }
       });
+      this.addEventListener('loadend', () => {
+        flush(this, readText(this));
+        finish(this);
+      });
       this.addEventListener('error', () => {
-        emit({ kind: 'error', url, status: this.status || 0 });
+        emit({ kind: 'error', url, sid, status: this.status || 0 });
       });
     } else if (url.includes('geminiweb-pa.clients6.google.com') && (url.includes('processSession') || url.includes('executeGraphqlStream')) && this.__gpMethod === 'POST') {
       this.addEventListener('loadend', () => {
@@ -248,20 +297,21 @@ const PAGE_INTERCEPTOR_SCRIPT = `(() => {
           const clone = res.clone();
           const reader = clone.body.getReader();
           const decoder = new TextDecoder();
-          emit({ kind: 'start', url });
+          const sid = 'f' + (++streamSeq);
+          emit({ kind: 'start', url, sid });
           (async () => {
             try {
               while (true) {
                 const { value, done } = await reader.read();
                 if (done) break;
                 const chunk = decoder.decode(value, { stream: true });
-                if (chunk) emit({ kind: 'chunk', url, chunk, status: clone.status });
+                if (chunk) emit({ kind: 'chunk', url, sid, chunk, status: clone.status });
               }
               const tail = decoder.decode();
-              if (tail) emit({ kind: 'chunk', url, chunk: tail, status: clone.status });
-              emit({ kind: 'end', url, status: clone.status });
+              if (tail) emit({ kind: 'chunk', url, sid, chunk: tail, status: clone.status });
+              emit({ kind: 'end', url, sid, status: clone.status });
             } catch (e) {
-              emit({ kind: 'error', url, message: String(e) });
+              emit({ kind: 'error', url, sid, message: String(e) });
             }
           })();
         } catch {}
@@ -858,8 +908,12 @@ class GeminiTab {
 
   async _dismissOverlays() {
     await this._eval(`(() => {
+      // The aria-label wins over the text: an attachment's remove button shows the icon ligature
+      // "close" as its text (aria-label "Remove full-request.txt"), and clicking it here silently
+      // dropped the file the proxy had just attached (seen live 2026-12-01).
       const promoBtn = [...document.querySelectorAll('button')].find((b) => {
-        const t = (b.innerText || b.getAttribute('aria-label') || '').trim();
+        if (b.closest('[aria-label="Attached files" i], [contenteditable], user-query, [data-test-id="user-query"]')) return false;
+        const t = (b.getAttribute('aria-label') || b.innerText || '').trim();
         return /^(got it|dismiss|close|no thanks|entendi|fechar|agora não)$/i.test(t);
       });
       if (promoBtn) promoBtn.click();
@@ -1367,7 +1421,28 @@ class GeminiTab {
     if (!classicImageInput?.nodeId) {
       // New UI (2026-12): no <input type=file> in the menu. Click "Upload files" and hand the files
       // to the file chooser the page opens (Page.setInterceptFileChooserDialog is on in setup()).
-      await this._attachViaFileChooser(filePaths);
+      // The page sometimes ignores the chosen file without any error (seen live 2026-12-01 with a
+      // long prompt sent as full-request.txt: the turn went out with the inline part only), so the
+      // chip of every file is checked and a missing one is attached again.
+      let pending = filePaths;
+      for (let attempt = 1; pending.length; attempt++) {
+        await this._attachViaFileChooser(pending);
+        await this._dismissOverlays();
+        const missing = await this._waitForAttachmentChips(pending, filePaths.length);
+        if (!missing.length) break;
+        const names = missing.map((p) => path.basename(p)).join(', ');
+        if (attempt >= 3) {
+          const err = new Error(`Gemini did not take the attached file(s) ${names} after 3 attempts; the request was not sent.`);
+          err.statusCode = 503;
+          err.code = 'attachment_failed';
+          err.errorCode = 'attachment_failed';
+          throw err;
+        }
+        this.log.warn(`Gemini did not take the attached file(s) ${names}; attaching again (${attempt + 1}/3).`);
+        pending = missing;
+        await this._realClickSelector(GEMINI_TOOLS_BUTTON);
+        await this._waitFor(`document.querySelector('[role="menuitem"]')`, 1500, 100);
+      }
     } else if (imageFiles.length > 0) {
       const imgInput = await this.pageCdp.send('DOM.querySelector', {
         nodeId: doc.root.nodeId,
@@ -1406,16 +1481,44 @@ class GeminiTab {
 
     await this._dismissOverlays();
 
-    const deadline = Date.now() + 30000;
+    // Large files upload for several seconds; Send stays disabled meanwhile (new UI: a
+    // "Uploading <name>" element in the attached-files list).
+    const deadline = Date.now() + 120000;
     while (Date.now() < deadline) {
       const uploading = await this._eval(`(() => {
-        const spinner = document.querySelector('[data-test-id*="upload"] mat-progress-spinner, uploader-file-preview mat-progress-spinner, [aria-busy="true"]');
+        const spinner = document.querySelector('[aria-label^="Uploading" i], [data-test-id*="upload"] mat-progress-spinner, uploader-file-preview mat-progress-spinner, [aria-busy="true"]');
         return Boolean(spinner);
       })()`);
       if (!uploading) break;
       await new Promise((r) => setTimeout(r, 250));
     }
     await new Promise((r) => setTimeout(r, 700));
+  }
+
+  /**
+   * New UI: wait until every file shows in the composer's attached-files list
+   * (`ul[aria-label="Attached files"]`, a "Remove <name>" button per file). Returns the paths
+   * whose chip never appeared.
+   */
+  async _waitForAttachmentChips(filePaths, expectedTotal, timeoutMs = 8000) {
+    const names = filePaths.map((p) => path.basename(p));
+    const expr = `((names, total) => {
+      const outside = (e) => !e.closest('[contenteditable], user-query, [data-test-id="user-query"], model-response, [data-test-id="model-response"]');
+      const labels = [...document.querySelectorAll('[aria-label], [title]')].filter(outside)
+        .map((e) => (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || ''));
+      const list = document.querySelector('ul[aria-label="Attached files" i], [aria-label="Attached files" i]');
+      const count = list ? list.querySelectorAll('li').length : 0;
+      if (count >= total) return [];
+      return names.filter((n) => !labels.some((l) => l.includes(n)));
+    })(${JSON.stringify(names)}, ${Number(expectedTotal) || names.length})`;
+    const deadline = Date.now() + timeoutMs;
+    let missing = names;
+    while (Date.now() < deadline) {
+      missing = (await this._eval(expr).catch(() => names)) || names;
+      if (!missing.length) return [];
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return filePaths.filter((p) => missing.includes(path.basename(p)));
   }
 
   async _insertPromptAndSend(prompt) {
@@ -1793,7 +1896,43 @@ class GeminiTab {
         throw err;
       }
 
-      const parser = new WebChannelStreamParser();
+      // One parser per stream: interleaved chunks of two streams broke the frame alignment and the
+      // reply was never read (seen on the new UI with an attached file).
+      const parsers = new Map();
+      let sawGraphql = false;
+      // The old UI keeps two WebChannel sessions open (URL parameter SID); the other one sends its
+      // own end-of-stream marker while the reply is still streaming on the first, which ended the
+      // turn with an empty answer. Only the channel that carried this turn's data can end it.
+      const turnChannels = new Set();
+      const channelOf = (event) => {
+        try {
+          const u = new URL(event.url || '');
+          return u.searchParams.get('SID') || u.searchParams.get('gsessionid') || u.pathname;
+        } catch {
+          return String(event.url || '');
+        }
+      };
+      const streamStats = { events: 0, streams: new Set(), chunkChars: 0, items: 0, decoded: 0, lastPhase: null };
+      // GEMINI_WEB_STALL_DUMP=<dir>: keep this turn's raw stream events and write them there when
+      // the turn stalls (local debugging only: the dump holds the conversation).
+      const stallDumpDir = process.env.GEMINI_WEB_STALL_DUMP || '';
+      const rawEvents = stallDumpDir ? [] : null;
+      const dumpRawEvents = (kind) => {
+        if (!rawEvents) return;
+        try {
+          ensurePrivateDir(stallDumpDir);
+          const file = path.join(stallDumpDir, `${kind}-${Date.now()}.json`);
+          writeFileSync(file, JSON.stringify(rawEvents));
+          this.log.warn(`Raw stream of the ${kind} turn written to ${file}.`);
+        } catch (err) {
+          this.log.warn(`Could not write the stream dump: ${err?.message || err}`);
+        }
+      };
+      const parserFor = (event) => {
+        const key = event.sid || event.url || '';
+        if (event.kind === 'start' || !parsers.has(key)) parsers.set(key, new WebChannelStreamParser());
+        return parsers.get(key);
+      };
       let prevText = '';
       let prevThoughts = '';
       let latestCid = conversationId || null;
@@ -1851,6 +1990,7 @@ class GeminiTab {
           if (settled) return;
           settled = true;
           cleanup();
+          if (!prevText && !mediaUrls.size) dumpRawEvents('empty');
           if (tool || mediaUrls.size > 0) {
             try {
               await new Promise((r) => setTimeout(r, 350));
@@ -1888,18 +2028,44 @@ class GeminiTab {
         };
         signal?.addEventListener('abort', onAbort, { once: true });
 
-        const overallTimer = setTimeout(() => {
-          const err = new Error(`Gemini generation timed out after ${timeoutMs}ms`);
-          err.statusCode = 504;
-          err.errorCode = 'gemini_timeout';
-          fail(err);
-        }, timeoutMs);
+        // timeoutMs is a no-progress limit: it restarts on every new piece of text or thought, so a
+        // long answer that keeps streaming is not cut at 5 minutes (a 65k-token reply takes longer).
+        // maxTurnMs caps the whole turn.
+        const maxTurnMs = Math.max(timeoutMs, this.config.maxTurnMs || 1_800_000);
+        let overallTimer = null;
+        let overallArmedAt = 0;
+        const armOverall = () => {
+          if (overallTimer) clearTimeout(overallTimer);
+          overallArmedAt = Date.now();
+          const capLeft = Math.max(1000, sentAt + maxTurnMs - overallArmedAt);
+          const wait = Math.min(timeoutMs, capLeft);
+          overallTimer = setTimeout(() => {
+            const capped = wait === capLeft && capLeft < timeoutMs;
+            const err = new Error(
+              capped
+                ? `Gemini generation timed out after ${maxTurnMs}ms (turn limit, GEMINI_WEB_MAX_TURN_MS)`
+                : `Gemini generation timed out after ${timeoutMs}ms${seenContent ? ' without new output' : ''}`,
+            );
+            err.statusCode = 504;
+            err.errorCode = 'gemini_timeout';
+            fail(err);
+          }, wait);
+        };
+        armOverall();
 
         if (firstFrameWindow > 0) {
           // A stalled model still sends the conversation-id frame within ~1.5s and then goes silent,
           // so the watchdog waits for real content (text, thoughts, media or a finish marker).
           firstFrameTimer = setTimeout(() => {
-            if (!seenContent) fail(createNoResponseError(model, firstFrameWindow));
+            if (seenContent) return;
+            // What the page sent us, so a stall can be told apart from frames we failed to read.
+            this.log.warn(
+              `No reply content after ${Math.round(firstFrameWindow / 1000)}s; stream so far: ${streamStats.events} events, ` +
+                `${streamStats.streams.size} streams, ${streamStats.chunkChars} chars, ${streamStats.items} frames, ` +
+                `${streamStats.decoded} decoded (last phase ${streamStats.lastPhase || 'none'}).`,
+            );
+            dumpRawEvents('stall');
+            fail(createNoResponseError(model, firstFrameWindow));
           }, firstFrameWindow);
         }
 
@@ -1913,6 +2079,10 @@ class GeminiTab {
             } catch {
               return;
             }
+            streamStats.events += 1;
+            if (rawEvents && rawEvents.length < 2000) rawEvents.push(event);
+            if (event.sid) streamStats.streams.add(event.sid);
+            if (event.chunk) streamStats.chunkChars += event.chunk.length;
 
             if (event.kind === 'http_error') {
               if (event.status === 401 || event.status === 403) {
@@ -1926,11 +2096,20 @@ class GeminiTab {
               return;
             }
 
+            if (event.kind === 'start') {
+              parserFor(event);
+              return;
+            }
+
             if (event.kind === 'chunk' && event.chunk) {
-              const items = parser.feed(event.chunk);
+              const items = parserFor(event).feed(event.chunk);
+              streamStats.items += items.length;
               for (const item of items) {
                 const frame = decodeAnyFrame(item.payload);
                 if (!frame) continue;
+                streamStats.decoded += 1;
+                if (frame.graphql) sawGraphql = true;
+                if (frame.phase) streamStats.lastPhase = frame.phase;
                 this.engine.replyTransport = frame.graphql ? 'executeGraphqlStream' : 'processSession';
                 if (frame.errorMessage && !frame.text) {
                   const err = new Error(`Gemini reported an error: ${frame.errorMessage}`);
@@ -1940,7 +2119,7 @@ class GeminiTab {
                   return;
                 }
                 if (frame.terminal) {
-                  if (seenTurnData) {
+                  if (seenTurnData && turnChannels.has(channelOf(event))) {
                     void completeSuccess();
                     return;
                   }
@@ -1949,6 +2128,7 @@ class GeminiTab {
 
                 if (frame.cid || frame.text || frame.thoughts || frame.finished || frame.mediaUrls?.length) {
                   seenTurnData = true;
+                  turnChannels.add(channelOf(event));
                 }
                 if (!seenContent && (frame.text || frame.thoughts || frame.finished || frame.mediaUrls?.length)) {
                   seenContent = true;
@@ -1979,6 +2159,7 @@ class GeminiTab {
                   prevText = res.nextText;
                 }
 
+                if ((thinkingDelta || contentDelta) && Date.now() - overallArmedAt > 2000) armOverall();
                 if ((thinkingDelta || contentDelta) && typeof onDelta === 'function') {
                   try {
                     onDelta({
@@ -2000,7 +2181,9 @@ class GeminiTab {
               }
             }
 
-            if (event.kind === 'end' && (prevText || prevThoughts || mediaUrls.size > 0)) {
+            // The old UI's stream ends with the reply. The new UI (GraphQL) closes a long poll after
+            // every frame, so only its COMPLETED phase (frame.finished) ends the turn there.
+            if (event.kind === 'end' && !event.aborted && !sawGraphql && (prevText || prevThoughts || mediaUrls.size > 0)) {
               if (!finishGraceTimer) {
                 finishGraceTimer = setTimeout(() => {
                   void completeSuccess();

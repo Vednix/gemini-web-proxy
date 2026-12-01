@@ -226,7 +226,8 @@ Optional configuration can be stored in `<configDir>/env` (`%APPDATA%\gemini-web
 | `GEMINI_WEB_INLINE_PROMPT_MAX` | `30000` | Prompts longer than this go to Gemini as an attached `full-request.txt` (the chat box keeps only 32,000 characters) |
 | `GEMINI_WEB_TEMP_CHAT` | `1` | Set `0` to persist API turns in Gemini Web chat history |
 | `GEMINI_WEB_NO_SANDBOX` | `0` | Set `1` to add `--no-sandbox` on Linux (auto-enabled when running as root) |
-| `GEMINI_WEB_TIMEOUT_MS` | `300000` | Default per-turn generation timeout in milliseconds |
+| `GEMINI_WEB_TIMEOUT_MS` | `300000` | A turn fails when Gemini sends no new output for this long (ms); restarts on every new piece of text |
+| `GEMINI_WEB_MAX_TURN_MS` | `1800000` | Upper limit for a whole turn, however long it keeps streaming (ms) |
 | `GEMINI_WEB_VIDEO_WAIT_MS` | `600000` | How long to wait for an asynchronous Veo result after Gemini says "check back later" |
 | `GEMINI_WEB_VIDEO_CHAT_MODEL` | `gemini-4-hydrogen` | Chat model that drives the video tool |
 | `GEMINI_WEB_VIDEO_TEMP_CHAT` | `0` | `1` runs video turns in Temporary Chat (then delayed Veo results cannot be collected) |
