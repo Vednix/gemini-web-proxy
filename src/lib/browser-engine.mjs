@@ -643,7 +643,8 @@ class GeminiTab {
     this.pageCdp?.close();
   }
 
-  async _eval(expression, awaitPromise = true, timeoutMs = 20000) {
+  // timeoutMs undefined -> the CdpClient default, which runTurn scales with the prompt size.
+  async _eval(expression, awaitPromise = true, timeoutMs = undefined) {
     const res = await this.pageCdp.send(
       'Runtime.evaluate',
       {
