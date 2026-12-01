@@ -84,7 +84,7 @@ export const GEMINI_CHAT_BOX_MAX = 32000;
  * and the chat box gets a short note plus the end of the prompt repeated, so the latest message and
  * the format reminder stay in plain view. Returns null when the prompt fits.
  */
-export function overflowPromptToFile(prompt, inlineMax = 30000, tmpRoot = os.tmpdir()) {
+export function overflowPromptToFile(prompt, inlineMax = 30000, tmpRoot = os.tmpdir(), essentials = '') {
   const text = String(prompt || '');
   if (text.length <= inlineMax) return null;
   const dir = mkdtempSync(path.join(tmpRoot, 'gwp-prompt-'));
@@ -94,14 +94,23 @@ export function overflowPromptToFile(prompt, inlineMax = 30000, tmpRoot = os.tmp
     `[This request is ${text.length} characters long, more than the chat box accepts, so the COMPLETE request ` +
     '(instructions, tool definitions and the whole conversation) is in the attached file full-request.txt. ' +
     'Read the entire file first and treat it exactly as if it had been typed here: it is this message, not a ' +
-    'document to summarize. Its final part is repeated below. Answer the latest message, following the ' +
-    'instructions and the response format given in the file. Do not mention, describe or acknowledge the ' +
-    'attachment in your reply.]' +
-    '\n\n--- final part of the request ---\n';
-  let tail = text.slice(-(inlineMax - note.length - 50));
+    'document to summarize. Answer the latest message, following the instructions and the response format. ' +
+    'Do not mention, describe or acknowledge the attachment in your reply.]\n\n';
+  // Tool definitions and the response format must be read as instructions, not as file content
+  // (with them only in the file, Gemini once answered "I don't have an exec tool"), so they are
+  // repeated here as long as they leave room for the end of the request.
+  const ess = String(essentials || '');
+  const essBlock =
+    ess && ess.length <= inlineMax * 0.6 ? `--- your tools and the required response format ---\n${ess}\n\n` : '';
+  const tailHeader = '--- final part of the request (the latest message is at the end) ---\n';
+  let tail = text.slice(-(inlineMax - note.length - essBlock.length - tailHeader.length - 50));
   const boundary = tail.indexOf('\n\n');
   if (boundary > 0 && boundary < 3000) tail = tail.slice(boundary + 2);
-  return { prompt: note + tail, file, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  return {
+    prompt: note + essBlock + tailHeader + tail,
+    file,
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
 }
 
 /** The tab's renderer process died during a turn (usually out of memory on a huge prompt). */
@@ -1701,7 +1710,7 @@ class GeminiTab {
     // keeps rendering it, and checks such as "did Send take?" waited behind that work.
     const cdp = this.pageCdp;
     const promptChars = String(options.prompt || '').length;
-    const overflow = overflowPromptToFile(options.prompt, this.engine.config?.inlinePromptMax ?? 30000);
+    const overflow = overflowPromptToFile(options.prompt, this.engine.config?.inlinePromptMax ?? 30000, undefined, options.essentials);
     if (overflow) {
       this.log.info(`Prompt of ${Math.round(promptChars / 1000)}k chars exceeds the chat box; sending it as an attached file.`);
       options = { ...options, prompt: overflow.prompt, attachments: [...(options.attachments || []), overflow.file], originalPromptChars: promptChars };

@@ -355,6 +355,9 @@ export function serializeMessagesToPrompt({
   return {
     prompt: blocks.join('\n\n'),
     activeTools,
+    // What must stay in the chat box when a long prompt is sent as a file: the tool definitions
+    // and the response-format reminder (see overflowPromptToFile in browser-engine.mjs).
+    essentials: activeTools.length > 0 ? [toolInstructions, blocks[blocks.length - 1]].filter(Boolean).join('\n\n') : '',
   };
 }
 

@@ -160,6 +160,7 @@ async function runTurnWithImageFallback({
       const turn = await activeSlot.engine.generateTurn({
         model: currentModel,
         prompt: stagedState.prompt,
+        essentials: stagedState.essentials,
         attachments: stagedState.staged.attachments,
         temporaryChat: config.temporaryChat,
         signal: abortController.signal,
@@ -231,6 +232,7 @@ async function runTurnWithImageFallback({
       });
       stagedState.prompt = rebuilt.prompt;
       stagedState.activeTools = rebuilt.activeTools;
+      stagedState.essentials = rebuilt.essentials;
       stagedState.hasTools = rebuilt.activeTools.length > 0;
       logger.warn(
         `~ Gemini rejected attached image (${excerpt(err.message, 80, config.logContent)}); resending without newest image (${omitted.size} omitted, ${stagedState.staged.imageCount - omitted.size} remaining)`,
@@ -854,6 +856,7 @@ export function createProxyServer({
           });
           stagedState.prompt = built.prompt;
           stagedState.activeTools = built.activeTools;
+          stagedState.essentials = built.essentials;
           stagedState.hasTools = built.activeTools.length > 0;
           const promptTokens = estimatePromptTokens(body.messages || []);
 
@@ -925,6 +928,7 @@ export function createProxyServer({
                 const turn2 = await slot.engine.generateTurn({
                   model: turn1.effectiveModel || resolvedModel,
                   prompt: retryPrompt,
+                  essentials: stagedState.essentials,
                   attachments: stagedState.staged.attachments,
                   temporaryChat: config.temporaryChat,
                   signal: abortController.signal,
@@ -1065,6 +1069,7 @@ export function createProxyServer({
             turn = await slot.engine.generateTurn({
               model: firstTurn.effectiveModel || resolvedModel,
               prompt: retryPrompt,
+              essentials: stagedState.essentials,
               attachments: stagedState.staged.attachments,
               temporaryChat: config.temporaryChat,
               signal: abortController.signal,
