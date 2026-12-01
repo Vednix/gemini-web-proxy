@@ -344,6 +344,16 @@ export class BrowserEngine {
   }
 
   /** The turn controller of any tab that is generating (null when every tab is idle). */
+  /**
+   * The account's current Google cookies from the running browser. Chrome rotates them
+   * (RotateCookiesPage), so the copy saved at sign-in goes stale and plain HTTP calls with it
+   * (model list, quota) get a signed-out page. Null when the browser is not running.
+   */
+  async liveSession() {
+    if (!this.started || !this.browserCdp) return null;
+    return extractSessionFromCdp(this.browserCdp);
+  }
+
   get activeTurn() {
     for (const tab of this.tabs) {
       if (tab.activeTurn) return tab.activeTurn;
@@ -2056,17 +2066,30 @@ class GeminiTab {
         if (firstFrameWindow > 0) {
           // A stalled model still sends the conversation-id frame within ~1.5s and then goes silent,
           // so the watchdog waits for real content (text, thoughts, media or a finish marker).
-          firstFrameTimer = setTimeout(() => {
-            if (seenContent) return;
+          let extended = false;
+          const onFirstFrameTimeout = () => {
+            if (seenContent || settled) return;
+            // The new UI reports phase STREAMING once the model works on the turn. A long-context
+            // turn can think for minutes before the first visible token (Neon on a 1.5M-token
+            // prompt), so that turn gets one more window instead of being cancelled as a stall.
+            if (!extended && streamStats.lastPhase === 'STREAMING') {
+              extended = true;
+              armOverall();
+              this.log.info(`Gemini is working on the turn but has shown no output after ${Math.round(firstFrameWindow / 1000)}s; waiting ${Math.round(firstFrameWindow / 1000)}s more.`);
+              firstFrameTimer = setTimeout(onFirstFrameTimeout, firstFrameWindow);
+              return;
+            }
+            const waited = extended ? firstFrameWindow * 2 : firstFrameWindow;
             // What the page sent us, so a stall can be told apart from frames we failed to read.
             this.log.warn(
-              `No reply content after ${Math.round(firstFrameWindow / 1000)}s; stream so far: ${streamStats.events} events, ` +
+              `No reply content after ${Math.round(waited / 1000)}s; stream so far: ${streamStats.events} events, ` +
                 `${streamStats.streams.size} streams, ${streamStats.chunkChars} chars, ${streamStats.items} frames, ` +
                 `${streamStats.decoded} decoded (last phase ${streamStats.lastPhase || 'none'}).`,
             );
             dumpRawEvents('stall');
-            fail(createNoResponseError(model, firstFrameWindow));
-          }, firstFrameWindow);
+            fail(createNoResponseError(model, waited));
+          };
+          firstFrameTimer = setTimeout(onFirstFrameTimeout, firstFrameWindow);
         }
 
         const turnController = {

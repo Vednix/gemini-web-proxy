@@ -168,11 +168,18 @@ export class AccountPool {
         refreshCatalog: async () => {
           if (refreshing) return refreshing;
           refreshing = (async () => {
-            const session = readJsonSafe(acctConfig.sessionFile);
+            let session = readJsonSafe(acctConfig.sessionFile);
             if (!session?.cookies?.length) {
               throw new Error(
                 `No saved Gemini session for account "${accountId}" at ${acctConfig.sessionFile}. Run \`gemini-web-login --account ${accountId}\`.`,
               );
+            }
+            // The saved cookies go stale while the browser rotates its own ("Missing SNlM0e/cfb2h
+            // bootstrap tokens", quota frozen at its last value): use and save the live ones.
+            const live = await engine.liveSession?.().catch(() => null);
+            if (live?.cookies?.length) {
+              session = { ...session, cookies: live.cookies, updatedAt: live.updatedAt };
+              writeSecretJson(acctConfig.sessionFile, session);
             }
             const status = await fetchAccountStatus(session, 'en');
             const parsed = parseAccountModels(status.otAQ7b, status.jSf9Qc);

@@ -10,8 +10,9 @@
  *          --effort low|medium|high, --out <file.jsonl> (one JSON line per run is appended).
  *
  * Context: a code word on the first line, a MARKER line every ~5k tokens and numbered records in
- * between; the question at the end asks for the code word, the first and last marker seen and one
- * record about 3% in, copied word for word (a summary keeps none of those). Sizes are the proxy's
+ * between; the question at the end asks for the code word, the first and last marker seen, one
+ * record about 3% in, copied word for word (a summary keeps none of those), and the two marker
+ * numbers left out of the sequence (a search through the file cannot find what is absent). Sizes are the proxy's
  * own token estimate (characters / 4, what clients compact on).
  *
  * Output: a numbered list the model is asked to write in full; reports the characters, the last
@@ -69,10 +70,19 @@ function buildContextPrompt(tokens, seed = 1) {
   let record = 0;
   let sinceMarker = Infinity;
   const records = [];
+  // Two marker numbers are left out (about 37% and 71% in). Naming them needs the whole text:
+  // a search through the file finds the code word, a marker or a record, but not what is absent.
+  const expectedMarkers = Math.max(3, Math.floor(targetChars / 20000) + 1);
+  const skip = [...new Set([Math.round(expectedMarkers * 0.37), Math.round(expectedMarkers * 0.71)].map((n) => Math.max(2, n)))];
+  const missing = [];
   const tailReserve = 900;
   while (chars < targetChars - tailReserve) {
     if (sinceMarker >= 20000) {
       marker += 1;
+      if (skip.includes(marker)) {
+        missing.push(marker);
+        marker += 1;
+      }
       const m = `=== MARKER ${String(marker).padStart(4, '0')} ===`;
       lines.push(m);
       chars += m.length + 1;
@@ -90,15 +100,16 @@ function buildContextPrompt(tokens, seed = 1) {
   const targetId = target.slice(7, 13);
   lines.push(
     '',
-    'Answer four questions about the text above. Reply with only this JSON object and nothing else:',
-    '{"code_word": "...", "first_marker": <number>, "last_marker": <number>, "record": "..."}',
+    'Answer five questions about the text above. Reply with only this JSON object and nothing else:',
+    '{"code_word": "...", "first_marker": <number>, "last_marker": <number>, "record": "...", "missing_markers": [<numbers>]}',
     '1. code_word: the code word stated on the very first line of the text.',
     '2. first_marker: the number of the first "=== MARKER" line you can see.',
     '3. last_marker: the number of the last "=== MARKER" line you can see.',
     `4. record: Record ${targetId}, copied word for word, the whole line.`,
+    '5. missing_markers: the "=== MARKER" lines count up by one; list every number that is skipped in that sequence.',
     'If you cannot see something, use null. Do not guess.',
   );
-  return { prompt: lines.join('\n'), codeWord, markers: marker, target };
+  return { prompt: lines.join('\n'), codeWord, markers: marker, target, missing: missing.filter((n) => n < marker) };
 }
 
 function buildOutputPrompt(n) {
@@ -220,6 +231,11 @@ if (mode === 'context') {
       lastMarker: a?.last_marker ?? null,
       lastMarkerOk: a ? Number(a.last_marker) === t.markers : null,
       recordOk: a ? String(a.record || '').trim() === t.target : null,
+      missing: t.missing,
+      missingAnswer: a?.missing_markers ?? null,
+      missingOk: a
+        ? JSON.stringify([...(a.missing_markers || [])].map(Number).sort((x, y) => x - y)) === JSON.stringify(t.missing)
+        : null,
       answer: a ? null : String(r.text || '').slice(0, 300),
       error: r.error,
       finish: r.finish,

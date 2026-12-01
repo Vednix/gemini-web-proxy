@@ -73,6 +73,19 @@ test('resolveStallFallback keeps the reasoning effort and never falls back to th
   assert.equal(resolveStallFallback({ stallFallback: 'gemini-4-hydrogen' }, slot, hydrogen), null);
   assert.equal(resolveStallFallback({ stallFallback: '' }, slot, neonHigh), null);
   assert.equal(resolveStallFallback({ stallFallback: 'gemini-4-hydrogen' }, { catalogCache: null }, neonHigh), null);
+
+  // A stale catalogue that lists only Flash-Lite must not turn the Hydrogen fallback into Flash-Lite.
+  const flashLite = {
+    ...catalog.models.find((m) => m.id === 'gemini-4-hydrogen'),
+    id: 'gemini-3.5-flash-lite',
+    baseId: 'gemini-3.5-flash-lite',
+    modelId: 'cf41b0e0dd7d53e5',
+    family: '3.5 Flash-Lite',
+    aliases: ['flash-lite'],
+    thinkingLevels: [],
+  };
+  const stale = { ...catalog, models: [flashLite] };
+  assert.equal(resolveStallFallback({ stallFallback: 'gemini-4-hydrogen' }, { catalogCache: stale }, neonHigh), null);
 });
 
 test('isGeminiServerExtensionError recognises Gemini error banners seen live', () => {

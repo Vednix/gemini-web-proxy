@@ -100,6 +100,12 @@ export function resolveStallFallback(config, slot, currentModel) {
     return null;
   }
   if (!fallback || fallback.unlocked === false) return null;
+  // resolveModelRequest answers an unknown name with the catalogue's default; a stale catalogue
+  // (only "3.5 Flash-Lite", saved while the account's quota was spent) turned the Hydrogen
+  // fallback into a Flash-Lite retry that the menu no longer offered. Only the configured model.
+  const want = target.toLowerCase().replace(/-(low|medium|high)$/, '');
+  const names = [fallback.id, fallback.baseId, fallback.modelId, ...(fallback.aliases || [])].filter(Boolean).map((n) => String(n).toLowerCase());
+  if (!names.includes(want)) return null;
   if (fallback.modelId === currentModel.modelId || fallback.family === currentModel.family) return null;
   return fallback;
 }
