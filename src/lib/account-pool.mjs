@@ -75,6 +75,8 @@ export function describePool(slots = []) {
       recentStalls: recentStalls(slot),
       degraded: recentStalls(slot) >= DEGRADED_STALLS,
       latency: slot.usageTracker?.latencySummary?.() || null,
+      uiVariant: slot.engine?.uiVariant || null,
+      replyTransport: slot.engine?.replyTransport || null,
       tabsOpen: Array.isArray(slot.engine?.tabs) ? slot.engine.tabs.length : 0,
       maxTabs: Number(slot.engine?.maxTabs) || 1,
       quota: cat?.quota || slot.usageTracker?.state?.latestQuota || null,

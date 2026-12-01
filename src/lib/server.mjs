@@ -277,7 +277,13 @@ export function formatTimings(timings) {
   if (!timings) return '';
   const s = (ms) => `${(ms / 1000).toFixed(1)}s`;
   const parts = [];
-  if (timings.setupMs != null) parts.push(`setup ${s(timings.setupMs)}`);
+  if (timings.setupMs != null) {
+    const split =
+      timings.prepareMs != null && timings.selectMs != null
+        ? ` (chat ${(timings.prepareMs / 1000).toFixed(1)}, model ${(timings.selectMs / 1000).toFixed(1)})`
+        : '';
+    parts.push(`setup ${s(timings.setupMs)}${split}`);
+  }
   if (timings.sendMs != null) parts.push(`send ${s(timings.sendMs)}`);
   if (timings.geminiMs != null) parts.push(`gemini ${s(timings.geminiMs)}`);
   return parts.length ? ` [${parts.join(', ')}]` : '';
@@ -539,6 +545,9 @@ export function createProxyServer({
             degraded: a.degraded,
             // Send-to-first-content over the last 20 chat turns (persisted in usage.json).
             latency: a.latency || null,
+            // classic (Angular) or base-ui (2026-12 rollout), and processSession vs executeGraphqlStream
+            uiVariant: a.uiVariant || null,
+            replyTransport: a.replyTransport || null,
             tabsOpen: a.tabsOpen,
             maxTabs: a.maxTabs,
             fiveHour: a.quota?.fiveHour

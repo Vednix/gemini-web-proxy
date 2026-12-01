@@ -19,6 +19,9 @@ import { computeTextDelta, decodeAnyFrame, WebChannelStreamParser } from './prot
 import { buildUserAgentOverride, readBrowserIdentity } from './stealth.mjs';
 
 const APP_URL = 'https://gemini.google.com/app?hl=en';
+// Composer "+" button: classic UI "Upload & tools"; new UI (2026-12) "Open input menu to select tools and upload types".
+const GEMINI_TOOLS_BUTTON =
+  'button[aria-label*="Upload & tools" i], button[aria-label*="select tools" i], button[aria-label*="tools and upload" i]';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Word the mode-picker button shows for a model family ("4 Neon" -> "neon"); null when unverifiable. */
@@ -591,6 +594,26 @@ class GeminiTab {
 
     // Reload clean /app?hl=en so the document interceptor is guaranteed active on all frames
     await this._navigateFresh(APP_URL, 25000);
+    await this._noteUiVariant();
+  }
+
+  /**
+   * Which Gemini UI this account gets (diagnostics only: selectors match both). The page shell is
+   * Angular in both; the 2026-12 rollout swaps in React "islands" built with Base UI, whose
+   * components carry ids "base-ui-*" (checked on the mode button, present in both UIs). The reply
+   * transport (processSession vs executeGraphqlStream) is recorded per turn as well.
+   * See docs/UI-ADAPTATION.md.
+   */
+  async _noteUiVariant() {
+    const variant = await this._eval(`(() => {
+      const b = document.querySelector('button[data-test-id="bard-mode-menu-button"]');
+      if (!b) return 'unknown';
+      return /^base-ui-/.test(b.id || '') ? 'base-ui' : 'classic';
+    })()`).catch(() => 'unknown');
+    if (variant !== this.engine.uiVariant) {
+      this.log.info(`Gemini UI for this account: ${variant}.`);
+      this.engine.uiVariant = variant;
+    }
   }
 
   failActive(err) {
@@ -788,16 +811,25 @@ class GeminiTab {
       await sleep(300);
     }
 
-    const clickedNew = await this._realClickSelector(
-      'gem-nav-list-item[data-test-id="new-chat-button"], a[href="/app"], button[aria-label*="New chat" i]',
-    );
+    // The new UI's "New chat" is a[data-test-id="new-chat-button"]; the old fallback list also
+    // matches the "Gemini" logo link, which comes first in the DOM, so try the exact one first.
+    const clickedNew =
+      (await this._realClickSelector('[data-test-id="new-chat-button"]')) ||
+      (await this._realClickSelector(
+        'gem-nav-list-item[data-test-id="new-chat-button"], a[href="/app"], button[aria-label*="New chat" i]',
+      ));
     if (!clickedNew) {
       await this._navigateFresh(APP_URL, 15000);
     } else {
       await this._waitForComposerReady(15000);
     }
-    const hasOldTurns = await this._eval(`Boolean(document.querySelector('model-response, user-query'))`);
-    if (hasOldTurns) {
+    // Turns are <model-response>/<user-query> in the old UI and [data-test-id=...] in the new one.
+    // Wait for the previous conversation to leave the page; typing earlier would continue it.
+    const oldTurnsGone = await this._waitFor(
+      `!document.querySelector('model-response, user-query, [data-test-id="model-response"], [data-test-id="user-query"]')`,
+      3000,
+    );
+    if (!oldTurnsGone) {
       this.log.debug('New chat button left prior turns in DOM; navigating directly to /app');
       await this._navigateFresh(APP_URL, 15000);
     }
@@ -824,6 +856,16 @@ class GeminiTab {
    * that clicking the first rect hits the wrong item (seen live on a Debian VM: "Could not switch
    * Gemini Web to Gemini 4 Hydrogen" every time while the menu itself listed the option).
    */
+  /** Poll a boolean page expression until it is true; false after `timeoutMs`. */
+  async _waitFor(expression, timeoutMs = 3000, intervalMs = 120) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      if (await this._eval(`Boolean(${expression})`).catch(() => false)) return true;
+      if (Date.now() >= deadline) return false;
+      await sleep(intervalMs);
+    }
+  }
+
   async _readSettled(expression, timeoutMs = 2500) {
     let prevKey = '';
     let state = null;
@@ -842,31 +884,39 @@ class GeminiTab {
     if (!model) return true;
     const isAuto = model.modelNumber === 6 || /auto/i.test(model.family || '');
     const thinkingLabel = model.thinkingLabel ? String(model.thinkingLabel).toLowerCase() : '';
+    // Step timings, logged at debug level ("Model UI selection ... steps="), to spot UI waits.
+    const t0 = Date.now();
+    const marks = [];
+    const mark = (label) => marks.push(`${label}=${Date.now() - t0}`);
 
+    const menuIsOpen = () => this._eval(`Boolean(document.querySelector('[data-test-id^="bard-mode-option-"]'))`).catch(() => false);
     const openMenu = async () => {
-      const ok = await this._realClickSelector('button[data-test-id="bard-mode-menu-button"]');
-      if (!ok) return false;
-      const menuDeadline = Date.now() + 1200;
-      while (Date.now() < menuDeadline) {
-        const ready = await this._eval(
-          `Boolean(document.querySelector('[data-test-id^="bard-mode-option-"]'))`,
-        );
-        if (ready) return true;
-        const hadPromo = await this._eval(`(() => {
-          const txt = document.body?.innerText || '';
-          return /periodic table of gemini/i.test(txt);
-        })()`);
-        if (hadPromo) {
-          await this._dismissOverlays();
-          await new Promise((r) => setTimeout(r, 200));
-          await this._realClickSelector('button[data-test-id="bard-mode-menu-button"]');
+      // The button toggles: clicking a menu left open (new UI) closed it and every later turn
+      // waited for a menu that never came.
+      if (await menuIsOpen()) return true;
+      // Right after "New chat" the first click is sometimes swallowed while the page re-renders;
+      // retry a few short times instead of waiting out one long timeout.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const ok = await this._realClickSelector('button[data-test-id="bard-mode-menu-button"]');
+        if (!ok) return false;
+        const deadline = Date.now() + 600;
+        while (Date.now() < deadline) {
+          if (await menuIsOpen()) return true;
+          const hadPromo = await this._eval(`/periodic table of gemini/i.test(document.body?.innerText || '')`).catch(() => false);
+          if (hadPromo) {
+            await this._dismissOverlays();
+            await new Promise((r) => setTimeout(r, 200));
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 100));
         }
-        await new Promise((r) => setTimeout(r, 120));
       }
-      return true;
+      return menuIsOpen();
     };
 
-    if (!(await openMenu())) {
+    const menuOpened = await openMenu();
+    mark('open');
+    if (!menuOpened) {
       this.log.warn(`Mode menu button not found; continuing with active UI model for ${model.id}`);
       return false;
     }
@@ -881,6 +931,7 @@ class GeminiTab {
         rect: r.width > 0 && r.height > 0 ? { left: r.left, top: r.top, width: r.width, height: r.height } : null,
       };
     })(${JSON.stringify(optionSel)})`);
+    mark(modelState ? 'option' : 'option-missing');
 
     if (!modelState) {
       // The menu opened but has no entry for this model id: say so instead of "could not switch".
@@ -898,6 +949,7 @@ class GeminiTab {
       await this._realClickRect(modelState.rect);
       modelPicked = true;
       await new Promise((r) => setTimeout(r, 300));
+      mark('pick');
     }
 
     if (!isAuto && thinkingLabel) {
@@ -906,35 +958,51 @@ class GeminiTab {
       );
       if (!menuStillOpen) {
         await openMenu();
+        mark('reopen');
       }
 
-      const hasThinkingTrigger = await this._eval(`(() => {
+      // Open the "Thinking level" submenu. The new UI (React/Base UI) only opens it on a real
+      // pointer hover; synthetic pointerenter + ArrowRight left it closed and every turn waited out
+      // the full timeout (~5 s). The classic UI opens on ArrowRight, kept as the fallback.
+      // The menu slides in: hover only once the trigger's position has settled.
+      const triggerState = await this._readSettled(`(() => {
         const el = document.querySelector('gem-menu-item[value="thinking_level"]') || [...document.querySelectorAll('[role="menuitem"]')].find((e) => /^(thinking level|n.vel de racioc)/i.test((e.innerText || '').trim()));
-        if (!el) return false;
+        if (!el) return null;
         el.focus();
         el.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true }));
         el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
-        return true;
-      })()`);
+        const r = el.getBoundingClientRect();
+        return { rect: { left: r.left, top: r.top, width: r.width, height: r.height } };
+      })()`, 1500);
+      const thinkingTrigger = triggerState?.rect
+        ? { x: triggerState.rect.left + triggerState.rect.width / 2, y: triggerState.rect.top + triggerState.rect.height / 2 }
+        : null;
 
-      if (hasThinkingTrigger) {
-        await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight' });
-        await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight' });
-        await new Promise((r) => setTimeout(r, 300));
+      if (thinkingTrigger) {
+        const levelItems = `document.querySelector('[role="menuitemradio"]:not([data-test-id^="bard-mode-option-"])')`;
+        await this.pageCdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: thinkingTrigger.x, y: thinkingTrigger.y });
+        if (!(await this._waitFor(levelItems, 700, 80))) {
+          await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight' });
+          await this.pageCdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight' });
+          await this._waitFor(levelItems, 1200, 80);
+        }
+        mark('submenu');
 
         const thinkingIndex = thinkingLabel === 'low' ? 0 : thinkingLabel === 'medium' ? 1 : 2;
         const tState = await this._readSettled(`((label, idx) => {
           const items = [...document.querySelectorAll('[role="menuitemradio"]:not([data-test-id^="bard-mode-option-"])')]
             .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
-          const target = items.find((el) => (el.innerText || '').trim().toLowerCase().startsWith(label)) || items[idx];
+          const text = (el) => (el.innerText || '').replace(/check_small/g, '').trim().toLowerCase();
+          const target = items.find((el) => text(el).startsWith(label)) || items[idx];
           if (!target) return null;
           const r = target.getBoundingClientRect();
           return {
             checked: target.getAttribute('aria-checked') === 'true',
             rect: { left: r.left, top: r.top, width: r.width, height: r.height },
           };
-        })(${JSON.stringify(thinkingLabel)}, ${thinkingIndex})`);
+        })(${JSON.stringify(thinkingLabel)}, ${thinkingIndex})`, 1200);
 
+        mark(tState ? 'level' : 'level-missing');
         if (tState?.rect && !tState.checked) {
           await this._realClickRect(tState.rect);
           await new Promise((r) => setTimeout(r, 250));
@@ -942,20 +1010,23 @@ class GeminiTab {
       }
     }
 
-    // Ensure menus/overlays are closed before typing
-    const stillOpen = await this._eval(
-      `Boolean(document.querySelector('[data-test-id^="bard-mode-option-"]'))`,
-    );
-    if (stillOpen) {
+    // Close every menu level before typing: one Escape only closes the thinking submenu, and a
+    // mode menu left open made the next turn's click close it instead of opening it.
+    for (let i = 0; i < 3; i++) {
+      const open = await this._eval(
+        `Boolean(document.querySelector('[data-test-id^="bard-mode-option-"], [role="menuitemradio"]'))`,
+      ).catch(() => false);
+      if (!open) break;
       await this._dismissOverlays();
       await new Promise((r) => setTimeout(r, 150));
     }
+    mark('closed');
 
     const token = modeButtonToken(model);
     const buttonText = await this._readModeButtonText();
     const verified = !token || buttonText.toLowerCase().includes(token);
     this.log.debug(
-      `Model UI selection: ${model.id}${thinkingLabel ? `[${thinkingLabel}]` : ''} -> button "${buttonText}" (picked=${modelPicked}, verified=${verified})`,
+      `Model UI selection: ${model.id}${thinkingLabel ? `[${thinkingLabel}]` : ''} -> button "${buttonText}" (picked=${modelPicked}, verified=${verified}) steps=${marks.join(',')},done=${Date.now() - t0}`,
     );
     return verified;
   }
@@ -981,18 +1052,34 @@ class GeminiTab {
       );
     if (await chipShows()) return true;
 
+    // The chip: aria-label "Aspect ratio..." (classic UI) or text "Aspect ratio" with no aria-label
+    // (new UI, rendered a moment after the tool is enabled). Never a sidebar "More options for
+    // <conversation title>" button, whose aria-label can contain the same words.
+    const CHIP_FIND = `(() => [...document.querySelectorAll('button')].find((el) => {
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0)) return false;
+      if (el.getAttribute('data-test-id') === 'actions-menu-button') return false;
+      const aria = el.getAttribute('aria-label') || '';
+      return /^(aspect ratio|propor)/i.test(aria) || (!aria && /aspect.?ratio|propor/i.test(el.innerText || ''));
+    }))()`;
+    await this._waitFor(CHIP_FIND, 2000);
     const chipRect = await this._eval(`(() => {
-      const b = [...document.querySelectorAll('button')].find((el) => {
-        const r = el.getBoundingClientRect();
-        if (!(r.width > 0 && r.height > 0)) return false;
-        const txt = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
-        return /pect ratio|propor/.test(txt);
-      });
+      const b = ${CHIP_FIND};
       if (!b) return null;
       const r = b.getBoundingClientRect();
       return { left: r.left, top: r.top, width: r.width, height: r.height };
     })()`);
-    if (!chipRect || !(await this._realClickRect(chipRect))) return false;
+    if (!chipRect) {
+      this.log.debug(`Aspect ratio ${want}: chip not found`);
+      return false;
+    }
+    // Like the mode menu, the first click right after the chip renders can be swallowed: re-click
+    // until the options show up (at most 3 clicks).
+    let menuShown = false;
+    for (let attempt = 0; attempt < 3 && !menuShown; attempt++) {
+      if (!(await this._realClickRect(chipRect))) return false;
+      menuShown = await this._waitFor(`document.querySelector('[role="menuitemradio"]')`, 800, 100);
+    }
     const findOption = () =>
       this._eval(`((want) => {
         const items = [...document.querySelectorAll('[role="menuitemradio"]')].filter((el) => {
@@ -1000,9 +1087,12 @@ class GeminiTab {
           return r.width > 0 && r.height > 0;
         });
         // Images label options "1:1"; video labels them "Landscape (16:9)" / "Portrait (9:16)".
+        // The new UI prefixes the icon ligature: "crop_square 1:1", "crop_9_16 9:16" (icon for
+        // X:Y is crop_X_Y or a name), so accept exactly those prefixes.
         const target = items.find((el) => {
           const t = (el.innerText || '').replace(/\\s+/g, '');
-          return t === want || t.includes('(' + want + ')');
+          const named = t.replace(/^crop_(?:square|portrait|landscape)/i, '');
+          return t === want || named === want || t === 'crop_' + want.replace(':', '_') + want || t.includes('(' + want + ')');
         });
         if (!target) return items.length ? { missing: true } : null;
         const r = target.getBoundingClientRect();
@@ -1024,6 +1114,7 @@ class GeminiTab {
       await sleep(150);
     }
     if (!option?.rect) {
+      this.log.debug(`Aspect ratio ${want}: option not found (${option?.missing ? 'menu open, no match' : 'no menu items'})`);
       await this._dismissOverlays();
       return false;
     }
@@ -1046,12 +1137,6 @@ class GeminiTab {
 
   async _selectMediaTool(tool, aspectRatio = '') {
     if (!tool) return;
-    const opened = await this._realClickSelector('button[aria-label*="Upload & tools" i]');
-    if (!opened) {
-      throw new Error(`Could not locate Gemini "Upload & tools" button to enable "${tool}" mode.`);
-    }
-    await new Promise((r) => setTimeout(r, 300));
-
     const matchWords =
       tool === 'image'
         ? ['create image', 'criar imagem']
@@ -1059,7 +1144,7 @@ class GeminiTab {
           ? ['create video', 'criar vídeo']
           : ['music', 'música'];
 
-    const toolState = await this._eval(`((words) => {
+    const findTool = `((words) => {
       const items = [...document.querySelectorAll('[role="menuitemcheckbox"], [role="menuitem"]')]
         .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
       const target = items.find((el) => words.some((w) => (el.innerText || '').toLowerCase().includes(w)));
@@ -1069,19 +1154,64 @@ class GeminiTab {
         checked: target.getAttribute('aria-checked') === 'true',
         rect: { left: r.left, top: r.top, width: r.width, height: r.height },
       };
-    })(${JSON.stringify(matchWords)})`);
+    })(${JSON.stringify(matchWords)})`;
+    // New UI: the composer shows "Deselect <tool>" buttons for every active tool.
+    const activeTools = () =>
+      this._eval(`[...document.querySelectorAll('button[aria-label^="Deselect" i]')].map((b) => (b.getAttribute('aria-label') || '').toLowerCase())`).catch(() => []);
+    const isWanted = (label) => matchWords.some((w) => label.includes(w));
 
-    if (!toolState) {
-      await this._dismissOverlays();
-      throw new Error(`Gemini UI tool "${tool}" is not available on this account or could not be selected.`);
-    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const opened = await this._realClickSelector(GEMINI_TOOLS_BUTTON);
+      if (!opened) {
+        throw new Error(`Could not locate Gemini "Upload & tools" button to enable "${tool}" mode.`);
+      }
+      await this._waitFor(`document.querySelector('[role="menuitemcheckbox"], [role="menuitem"]')`, 1500, 100);
 
-    if (!toolState.checked) {
-      await this._realClickRect(toolState.rect);
+      // Read the option once its position settled: menus slide in, and on slow machines an early
+      // rect made the click land on the neighbour ("Create music" instead of "Create video").
+      let toolState = await this._readSettled(findTool, 1200);
+      if (!toolState) {
+        // The new UI keeps some tools (video, music) in a "More tools" submenu opened by hovering.
+        const more = await this._readSettled(`(() => {
+          const el = [...document.querySelectorAll('[role="menuitem"]')].find((e) => /more tools|mais ferramentas/i.test(e.innerText || ''));
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { rect: { left: r.left, top: r.top, width: r.width, height: r.height } };
+        })()`, 1200);
+        if (more?.rect) {
+          await this.pageCdp.send('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: more.rect.left + more.rect.width / 2,
+            y: more.rect.top + more.rect.height / 2,
+          });
+          await this._waitFor(`${findTool} !== null`, 1500, 100);
+          toolState = await this._readSettled(findTool, 1500);
+        }
+      }
+
+      if (!toolState) {
+        await this._dismissOverlays();
+        throw new Error(`Gemini UI tool "${tool}" is not available on this account or could not be selected.`);
+      }
+
+      if (!toolState.checked) {
+        await this._realClickRect(toolState.rect);
+        await new Promise((r) => setTimeout(r, 300));
+      } else {
+        await this._dismissOverlays();
+        await new Promise((r) => setTimeout(r, 150));
+      }
+
+      const active = await activeTools();
+      if (!active.length || active.some(isWanted)) break;
+      // A different tool got enabled: switch it off and try once more, never generate the wrong
+      // media (a video request once came back as a Lyria music track).
+      this.log.warn(`Gemini enabled the wrong tool (${active.join(', ')}) for "${tool}"; retrying.`);
+      await this._realClickSelector('button[aria-label^="Deselect" i]');
       await new Promise((r) => setTimeout(r, 300));
-    } else {
-      await this._dismissOverlays();
-      await new Promise((r) => setTimeout(r, 150));
+      if (attempt === 1) {
+        throw new Error(`Could not enable the Gemini "${tool}" tool (the page enabled: ${active.join(', ')}).`);
+      }
     }
 
     if (aspectRatio) {
@@ -1092,18 +1222,56 @@ class GeminiTab {
     }
   }
 
+  /** New UI: click "Upload files" and answer the intercepted file chooser (single or multiple). */
+  async _attachViaFileChooser(filePaths) {
+    const clickUploadItem = async () => {
+      const item = await this._readSettled(`(() => {
+        const el = [...document.querySelectorAll('[role="menuitem"]')].find((e) => /upload file|carregar arquivo|enviar arquivo/i.test(e.innerText || ''));
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { rect: { left: r.left, top: r.top, width: r.width, height: r.height } };
+      })()`, 1500);
+      if (!item?.rect) throw new Error('Could not locate Gemini "Upload files" menu item.');
+      const chooser = this.pageCdp.once('Page.fileChooserOpened', () => true, 8000);
+      await this._realClickRect(item.rect);
+      return chooser;
+    };
+    let pending = [...filePaths];
+    while (pending.length) {
+      const chooser = await clickUploadItem().catch(async (err) => {
+        await this._dismissOverlays();
+        throw err;
+      });
+      const batch = chooser.mode === 'selectMultiple' ? pending : pending.slice(0, 1);
+      await this.pageCdp.send('DOM.setFileInputFiles', { backendNodeId: chooser.backendNodeId, files: batch });
+      pending = pending.slice(batch.length);
+      if (pending.length) {
+        await new Promise((r) => setTimeout(r, 500));
+        await this._realClickSelector(GEMINI_TOOLS_BUTTON);
+        await this._waitFor(`document.querySelector('[role="menuitem"]')`, 1500, 100);
+      }
+    }
+  }
+
   async _attachFiles(filePaths = []) {
     if (!filePaths.length) return;
-    await this._realClickSelector('button[aria-label*="Upload & tools" i]');
-    await new Promise((r) => setTimeout(r, 300));
+    await this._realClickSelector(GEMINI_TOOLS_BUTTON);
+    await this._waitFor(`document.querySelector('[role="menuitem"], [role="menuitemcheckbox"], input[type="file"]')`, 1500, 100);
 
     const imageExtRe = /\.(png|jpe?g|webp|gif|bmp|mp4|webm|mov)$/i;
     const imageFiles = filePaths.filter((p) => imageExtRe.test(p));
     const docFiles = filePaths.filter((p) => !imageExtRe.test(p));
 
     const doc = await this.pageCdp.send('DOM.getDocument', { depth: -1 });
-
-    if (imageFiles.length > 0) {
+    const classicImageInput = await this.pageCdp.send('DOM.querySelector', {
+      nodeId: doc.root.nodeId,
+      selector: 'input[type="file"][accept*="image"]',
+    });
+    if (!classicImageInput?.nodeId) {
+      // New UI (2026-12): no <input type=file> in the menu. Click "Upload files" and hand the files
+      // to the file chooser the page opens (Page.setInterceptFileChooserDialog is on in setup()).
+      await this._attachViaFileChooser(filePaths);
+    } else if (imageFiles.length > 0) {
       const imgInput = await this.pageCdp.send('DOM.querySelector', {
         nodeId: doc.root.nodeId,
         selector: 'input[type="file"][accept*="image"]',
@@ -1118,7 +1286,7 @@ class GeminiTab {
       });
     }
 
-    if (docFiles.length > 0) {
+    if (classicImageInput?.nodeId && docFiles.length > 0) {
       let docInput = await this.pageCdp.send('DOM.querySelector', {
         nodeId: doc.root.nodeId,
         selector: '[data-test-id="uploader-images-files-button-advanced"] input[type="file"], input[type="file"][accept*=".pdf"]',
@@ -1263,8 +1431,8 @@ class GeminiTab {
   async _scrapeDomMediaUrls() {
     return this._eval(`(() => {
       const urls = new Set();
-      const turns = document.querySelectorAll('model-response, .model-response-text, [data-response-id], message-content');
-      const scope = turns.length > 0 ? turns[turns.length - 1].closest('conversation-container, model-response, div') || document : document;
+      const turns = document.querySelectorAll('model-response, [data-test-id="model-response"], .model-response-text, [data-response-id], message-content');
+      const scope = turns.length > 0 ? turns[turns.length - 1].closest('conversation-container, model-response, [data-test-id="model-response"], div') || document : document;
       for (const img of scope.querySelectorAll('img')) {
         const src = img.getAttribute('src') || '';
         if (src.includes('googleusercontent.com') || src.includes('ggpht.com')) {
@@ -1411,7 +1579,7 @@ class GeminiTab {
         lastLoad = Date.now();
       }
       const state = await this._eval(`(() => {
-        const replies = [...document.querySelectorAll('model-response')];
+        const replies = [...document.querySelectorAll('model-response, [data-test-id="model-response"]')];
         const last = replies[replies.length - 1];
         if (!last) return null;
         const urls = [...last.querySelectorAll('video, video source')]
@@ -1468,9 +1636,13 @@ class GeminiTab {
       // Phase timings (ms): setup = fresh chat + model/tool selection + uploads, send = prompt
       // insertion until Send was clicked, gemini = Send click until first content.
       const turnStartedAt = Date.now();
+      let prepareMs = null;
+      let selectMs = null;
       try {
         await this._prepareConversation(conversationId, temporaryChat);
+        prepareMs = Date.now() - turnStartedAt;
         let modelOk = await this._selectModelAndThinking(model);
+        selectMs = Date.now() - turnStartedAt - prepareMs;
         if (!modelOk && (await this._isSignedOut())) {
           // A signed-out page only offers "Auto": say so instead of "could not switch model".
           throw createSignedOutError(this.engine.config?.accountId);
@@ -1520,6 +1692,8 @@ class GeminiTab {
       const sentAt = Date.now();
       const timingsNow = () => ({
         setupMs: sentAt - turnStartedAt,
+        prepareMs,
+        selectMs,
         sendMs: sendClickedAt ? sendClickedAt - sentAt : null,
         geminiMs: firstContentAt && sendClickedAt ? Math.max(0, firstContentAt - sendClickedAt) : null,
         totalMs: Date.now() - turnStartedAt,
@@ -1528,7 +1702,7 @@ class GeminiTab {
       // Media-tool replies (e.g. Veo's "at full capacity" or "generating your video") do not always
       // arrive in a frame shape the decoder reads, so media turns also watch the page itself.
       const domRepliesBefore = tool
-        ? Number(await this._eval(`document.querySelectorAll('model-response').length`).catch(() => 0)) || 0
+        ? Number(await this._eval(`document.querySelectorAll('model-response, [data-test-id="model-response"]').length`).catch(() => 0)) || 0
         : 0;
 
       const turnPromise = new Promise((resolve, reject) => {
@@ -1632,6 +1806,7 @@ class GeminiTab {
               for (const item of items) {
                 const frame = decodeAnyFrame(item.payload);
                 if (!frame) continue;
+                this.engine.replyTransport = frame.graphql ? 'executeGraphqlStream' : 'processSession';
                 if (frame.errorMessage && !frame.text) {
                   const err = new Error(`Gemini reported an error: ${frame.errorMessage}`);
                   err.statusCode = 503;
@@ -1720,7 +1895,7 @@ class GeminiTab {
           domTimer = setInterval(async () => {
             if (settled) return;
             const st = await this._eval(`(() => {
-              const replies = document.querySelectorAll('model-response');
+              const replies = document.querySelectorAll('model-response, [data-test-id="model-response"]');
               const last = replies[replies.length - 1];
               const body = last ? last.querySelector('message-content') || last : null;
               return {

@@ -241,6 +241,7 @@ Optional configuration can be stored in `<configDir>/env` (`%APPDATA%\gemini-web
 - [Reference: Commands & Environment Variables](docs/REFERENCE.md)
 - [Models, Account Tiers & Quotas](docs/MODELS.md)
 - [Image, Video, MCP & Refusal Behavior](docs/MEDIA.md)
+- [Adapting to Gemini Web UI changes (both UIs, probe tool, checklist)](docs/UI-ADAPTATION.md)
 - [Wire Protocol Specification](docs/PROTOCOL.md)
 - [Troubleshooting Guide](docs/TROUBLESHOOTING.md)
 - [Changelog](CHANGELOG.md)

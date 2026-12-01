@@ -12,3 +12,6 @@ generated-videos/
 tmp/
 .DS_Store
 Thumbs.db
+
+# scripts/ui-probe/trace-reply.mjs output (conversation ids, auth headers)
+ui-trace/

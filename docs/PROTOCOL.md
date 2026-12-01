@@ -110,3 +110,38 @@ WebChannel emits length-prefixed JSON chunk arrays, where inner payloads contain
 
 - User attachments (images, PDFs, documents) upload via `https://content-push.googleapis.com/upload` (verified for multimodal image & document inspection) or clipboard/file-input injection in the browser engine.
 - Generated full-resolution images/videos returned in `f13` rich content or DOM `lh3.googleusercontent.com` / media URLs are fetched using the active authenticated session cookies or browser context and exposed via OpenAI routes (`/v1/images/*`, `/v1/videos/*`) and MCP tools.
+
+## 8. `executeGraphqlStream` (new Gemini UI, rolled out from 2026-12-01)
+
+Accounts that receive the React/Base UI Gemini (see `docs/UI-ADAPTATION.md`) no longer use
+`processSession`. The reply arrives on another WebChannel long poll on the same host:
+
+- Forward channel: `POST https://geminiweb-pa.clients6.google.com/v1/executeGraphqlStream?VER=8&$httpHeaders=...&RID=<n>&CVER=22&X-HTTP-Session-Id=gsessionid&t=1`
+  (`$httpHeaders` carries `Authorization: SAPISIDHASH ...`, `X-Goog-AuthUser`, `X-Goog-Api-Key` and a per-turn `X-Server-Token`).
+- Back channel (the reply): `GET .../v1/executeGraphqlStream?gsessionid=...&RID=rpc&SID=...&TYPE=xmlhttp`, framed like `processSession`
+  (`<length>\n[[seq,[payload]]]`), opened with `[[0,["c","<SID>","",8,15,30000]]]` and `[[1,["noop"]]]`.
+
+Each payload is a JSON object, not base64 protobuf:
+
+```json
+{ "subscriptionId": "1", "event": { "payloadJson": "<JSON string>" } }
+```
+
+`payloadJson` parses to `{ "data": { "generate": { ... } } }`:
+
+| Field | Meaning |
+|---|---|
+| `phase` | `ROUTED` (no text yet) -> `STREAMING` (several frames) -> `COMPLETED` |
+| `conversationId` / `requestId` | `c_...` / `r_...` |
+| `turn.request.query.text` | the prompt as sent |
+| `turn.response.modelResponses[].textResponse.text` | reply as **raw markdown**, cumulative across frames |
+| `turn.response.modelResponses[].thoughts` / `structuredThought` | thinking content when exposed |
+| `turn.response.modelResponses[].completeness.state` | `STATE_PARTIAL` / `STATE_COMPLETE` |
+| `turn.response.selectedResponseId` | `rc_...`, the candidate shown |
+| `turn.response.finalResponse` | `true` once the text is final |
+| `turn.response.modelAttributionName` | served model label, e.g. `4 Hydrogen`, `4 Hydrogen High`, `Nano Banana 2.1` |
+| `turn.response.thinkingLevel` | `THINKING_LEVEL_STANDARD` / `THINKING_LEVEL_EXTENDED` |
+| `error`, `turn.response.responseFailed`, `responseAborted` | failure reporting |
+
+`decodeGraphqlFrame()` in `src/lib/proto.mjs` maps this to the same frame shape as the protobuf
+decoder; `decodeAnyFrame()` chooses per payload type.
