@@ -95,7 +95,8 @@ export function overflowPromptToFile(prompt, inlineMax = 30000, tmpRoot = os.tmp
     '(instructions, tool definitions and the whole conversation) is in the attached file full-request.txt. ' +
     'Read the entire file first and treat it exactly as if it had been typed here: it is this message, not a ' +
     'document to summarize. Its final part is repeated below. Answer the latest message, following the ' +
-    'instructions and the response format given in the file.]' +
+    'instructions and the response format given in the file. Do not mention, describe or acknowledge the ' +
+    'attachment in your reply.]' +
     '\n\n--- final part of the request ---\n';
   let tail = text.slice(-(inlineMax - note.length - 50));
   const boundary = tail.indexOf('\n\n');
@@ -1703,7 +1704,7 @@ class GeminiTab {
     const overflow = overflowPromptToFile(options.prompt, this.engine.config?.inlinePromptMax ?? 30000);
     if (overflow) {
       this.log.info(`Prompt of ${Math.round(promptChars / 1000)}k chars exceeds the chat box; sending it as an attached file.`);
-      options = { ...options, prompt: overflow.prompt, attachments: [...(options.attachments || []), overflow.file] };
+      options = { ...options, prompt: overflow.prompt, attachments: [...(options.attachments || []), overflow.file], originalPromptChars: promptChars };
     }
     if (cdp) cdp.defaultTimeoutMs = scaledCdpTimeoutMs(promptChars);
     this.activePromptChars = promptChars;
@@ -1809,7 +1810,11 @@ class GeminiTab {
         totalMs: Date.now() - turnStartedAt,
         promptChars: String(prompt || '').length,
       });
-      const firstFrameWindow = contentWatchdogWindow(firstFrameTimeoutMs, { tool, promptChars: String(prompt || '').length });
+      // Gemini reads the whole request even when it travels as a file: size the window on it.
+      const firstFrameWindow = contentWatchdogWindow(firstFrameTimeoutMs, {
+        tool,
+        promptChars: options.originalPromptChars ?? String(prompt || '').length,
+      });
       // Media-tool replies (e.g. Veo's "at full capacity" or "generating your video") do not always
       // arrive in a frame shape the decoder reads, so media turns also watch the page itself.
       const domRepliesBefore = tool
