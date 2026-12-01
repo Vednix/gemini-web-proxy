@@ -21,7 +21,8 @@ export function windowsProxyQuery(installDir = INSTALL_DIR) {
   const proxyPath = path.join(installDir, 'src', 'proxy.mjs');
   const launcher = path.join(installDir, 'start-proxy.ps1');
   return [
-    "$p = Get-CimInstance Win32_Process -Filter \"Name='node.exe' OR Name='powershell.exe'\" -ErrorAction SilentlyContinue",
+    // Only single quotes: double quotes get mangled when this travels through command lines.
+    "$p = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -in 'node.exe','powershell.exe' };",
     `$p | Where-Object { $_.CommandLine -and (([string]$_.CommandLine).Contains(${psQuote(proxyPath)}) -or ([string]$_.CommandLine).Contains(${psQuote(launcher)})) }`,
     // the start-proxy.ps1 loop first, so it cannot respawn node in between
     "| Sort-Object { if ($_.Name -eq 'powershell.exe') { 0 } else { 1 } } | ForEach-Object { $_.ProcessId }",
