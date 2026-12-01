@@ -1158,7 +1158,9 @@ class GeminiTab {
     // New UI: the composer shows "Deselect <tool>" buttons for every active tool.
     const activeTools = () =>
       this._eval(`[...document.querySelectorAll('button[aria-label^="Deselect" i]')].map((b) => (b.getAttribute('aria-label') || '').toLowerCase())`).catch(() => []);
-    const isWanted = (label) => matchWords.some((w) => label.includes(w));
+    // "Deselect Create images" (new UI) / "Deselect Images" (classic): match on the tool keyword.
+    const toolKeyword = tool === 'image' ? /imag/ : tool === 'video' ? /v[ií]deo/ : /m[uú]sic/;
+    const isWanted = (label) => toolKeyword.test(label);
 
     for (let attempt = 0; attempt < 2; attempt++) {
       const opened = await this._realClickSelector(GEMINI_TOOLS_BUTTON);
