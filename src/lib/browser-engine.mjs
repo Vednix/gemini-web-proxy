@@ -849,7 +849,7 @@ class GeminiTab {
       const menuDeadline = Date.now() + 1200;
       while (Date.now() < menuDeadline) {
         const ready = await this._eval(
-          `Boolean(document.querySelector('gem-menu-item[data-test-id^="bard-mode-option-"]'))`,
+          `Boolean(document.querySelector('[data-test-id^="bard-mode-option-"]'))`,
         );
         if (ready) return true;
         const hadPromo = await this._eval(`(() => {
@@ -871,7 +871,7 @@ class GeminiTab {
       return false;
     }
 
-    const optionSel = `gem-menu-item[data-test-id="bard-mode-option-${model.modelId}"]`;
+    const optionSel = `[data-test-id="bard-mode-option-${model.modelId}"]`;
     const modelState = await this._readSettled(`((sel) => {
       const el = document.querySelector(sel);
       if (!el) return null;
@@ -885,7 +885,7 @@ class GeminiTab {
     if (!modelState) {
       // The menu opened but has no entry for this model id: say so instead of "could not switch".
       const available = await this._eval(
-        `[...document.querySelectorAll('gem-menu-item[data-test-id^="bard-mode-option-"]')].map((el) => (el.innerText || '').replace(/check_small/g, '').replace(/\\s+/g, ' ').trim()).filter(Boolean)`,
+        `[...document.querySelectorAll('[data-test-id^="bard-mode-option-"]')].map((el) => (el.innerText || '').replace(/check_small/g, '').replace(/\\s+/g, ' ').trim()).filter(Boolean)`,
       ).catch(() => []);
       if (Array.isArray(available) && available.length > 0) {
         await this._dismissOverlays().catch(() => {});
@@ -902,14 +902,14 @@ class GeminiTab {
 
     if (!isAuto && thinkingLabel) {
       const menuStillOpen = await this._eval(
-        `Boolean(document.querySelector('gem-menu-item[value="thinking_level"]'))`,
+        `Boolean(document.querySelector('gem-menu-item[value="thinking_level"]') || [...document.querySelectorAll('[role="menuitem"]')].find((e) => /^(thinking level|n.vel de racioc)/i.test((e.innerText || '').trim())))`,
       );
       if (!menuStillOpen) {
         await openMenu();
       }
 
       const hasThinkingTrigger = await this._eval(`(() => {
-        const el = document.querySelector('gem-menu-item[value="thinking_level"]');
+        const el = document.querySelector('gem-menu-item[value="thinking_level"]') || [...document.querySelectorAll('[role="menuitem"]')].find((e) => /^(thinking level|n.vel de racioc)/i.test((e.innerText || '').trim()));
         if (!el) return false;
         el.focus();
         el.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true }));
@@ -924,7 +924,7 @@ class GeminiTab {
 
         const thinkingIndex = thinkingLabel === 'low' ? 0 : thinkingLabel === 'medium' ? 1 : 2;
         const tState = await this._readSettled(`((label, idx) => {
-          const items = [...document.querySelectorAll('gem-menu-item[role="menuitemradio"]:not([data-test-id^="bard-mode-option-"])')]
+          const items = [...document.querySelectorAll('[role="menuitemradio"]:not([data-test-id^="bard-mode-option-"])')]
             .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
           const target = items.find((el) => (el.innerText || '').trim().toLowerCase().startsWith(label)) || items[idx];
           if (!target) return null;
@@ -944,7 +944,7 @@ class GeminiTab {
 
     // Ensure menus/overlays are closed before typing
     const stillOpen = await this._eval(
-      `Boolean(document.querySelector('gem-menu-item[data-test-id^="bard-mode-option-"]'))`,
+      `Boolean(document.querySelector('[data-test-id^="bard-mode-option-"]'))`,
     );
     if (stillOpen) {
       await this._dismissOverlays();
@@ -1060,7 +1060,7 @@ class GeminiTab {
           : ['music', 'música'];
 
     const toolState = await this._eval(`((words) => {
-      const items = [...document.querySelectorAll('gem-menu-item[role="menuitemcheckbox"], gem-menu-item[role="menuitem"]')]
+      const items = [...document.querySelectorAll('[role="menuitemcheckbox"], [role="menuitem"]')]
         .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
       const target = items.find((el) => words.some((w) => (el.innerText || '').toLowerCase().includes(w)));
       if (!target) return null;
