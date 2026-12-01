@@ -229,6 +229,8 @@ export function loadConfig(env = process.env, overrides = {}) {
     maxActiveBrowsers:
       Number.isFinite(Number(maxBrowsersRaw)) && Number(maxBrowsersRaw) > 0 ? Number(maxBrowsersRaw) : defaultMaxBrowsers,
     browserIdleMs: Number.isFinite(Number(idleMsRaw)) && Number(idleMsRaw) >= 0 ? Number(idleMsRaw) : 600000,
+    // Pause Gemini's decorative infinite animations (a CPU core per idle tab without a GPU).
+    pauseAnimations: (env.GEMINI_WEB_PAUSE_ANIMATIONS ?? (fileConfig.pauseAnimations === false ? '0' : '1')) !== '0',
     // Gemini tabs per account inside one Chromium: turns for the same account run in parallel up to this.
     tabsPerAccount: clampTabsPerAccount(tabsRaw, defaultTabs),
     debug: env.GEMINI_WEB_DEBUG === '1' || fileConfig.debug === true,

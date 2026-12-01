@@ -967,11 +967,10 @@ if [ "$INSTALLED" = 1 ] && [ "$ACTION" != update ] && [ "$ARGC" = 0 ] && [ "$TTY
       1) show_details ;;
       2) control_proxy || continue ;;
       3) section "Sign in to Google Gemini Web"
-         # The running proxy keeps each account's browser profile open: pause it during sign-in.
-         was_running=0
-         if service_installed && service_running; then was_running=1; note "pausing the proxy while you sign in..."; pause_service >/dev/null 2>&1 || true; fi
+         # accounts.mjs pauses the proxy only while a sign-in browser is open and starts it again
+         # afterwards (src/lib/proxy-control.mjs), so going Back here never restarts it.
          set +e; trap ':' INT; node "$INSTALL_DIR/src/accounts.mjs" --menu-signin </dev/tty; code=$?; trap - INT; set -e
-         if [ "$code" = 0 ] || [ "$was_running" = 1 ]; then restart_checked; fi
+         if [ "$code" = 0 ] && ! service_running; then restart_checked; fi
          continue ;;
       4) set +e; trap ':' INT; node "$INSTALL_DIR/src/accounts.mjs" --interactive </dev/tty; code=$?; trap - INT; set -e
          if [ "$code" = 0 ]; then

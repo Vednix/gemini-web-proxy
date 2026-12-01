@@ -72,6 +72,25 @@ export function createSignedOutError(accountId = 'default') {
   return err;
 }
 
+/**
+ * Gemini's start page runs 9 infinite CSS animations (gradient strip, morphing background blobs)
+ * at 60 fps. Without a GPU (servers, VMs) every frame is rasterised in software: one full CPU core
+ * per idle tab, measured 2026-12-01 on the Debian VM. Infinite animations are purely decorative,
+ * so they are paused as they start; finite ones (menus, transitions the proxy waits for) still run.
+ */
+export const PAUSE_INFINITE_ANIMATIONS_SCRIPT = `(() => {
+  const pause = () => {
+    try {
+      for (const a of document.getAnimations()) {
+        const t = a.effect && a.effect.getTiming && a.effect.getTiming();
+        if (t && t.iterations === Infinity && a.playState === 'running') a.pause();
+      }
+    } catch {}
+  };
+  document.addEventListener('animationstart', pause, true);
+  setInterval(pause, 3000);
+})();`;
+
 const PAGE_INTERCEPTOR_SCRIPT = `(() => {
   if (window.__geminiProxyInstalled) return;
   window.__geminiProxyInstalled = true;
@@ -536,6 +555,9 @@ class GeminiTab {
     await this.pageCdp.send('Page.addScriptToEvaluateOnNewDocument', {
       source: PAGE_INTERCEPTOR_SCRIPT,
     });
+    if (this.engine.config?.pauseAnimations !== false) {
+      await this.pageCdp.send('Page.addScriptToEvaluateOnNewDocument', { source: PAUSE_INFINITE_ANIMATIONS_SCRIPT });
+    }
 
     this.pageCdp.on('Runtime.bindingCalled', (params) => {
       if (params.name === '__geminiChunk' && this.activeTurn) {

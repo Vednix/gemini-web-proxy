@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { loadEnvFiles } from './lib/load-env.mjs';
 loadEnvFiles();
-import { spawnSync } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import { interactiveSignIn, refreshSessionFromProfile } from './lib/browser-signin.mjs';
 import { signInWithFreshProfile } from './lib/fresh-profile.mjs';
+import { withProxyPaused as pauseProxyAround } from './lib/proxy-control.mjs';
 import { writeSecretJson } from './lib/env.mjs';
 import { fetchAccountStatus, fetchGoogleAccountIdentity } from './lib/http.mjs';
 import {
@@ -134,25 +134,7 @@ async function checkSessionLive(accountId) {
   }
 }
 
-/**
- * On Linux, stop the background proxy service while a sign-in browser is open and start it again
- * afterwards. The running proxy holds the account's profile, and on small servers two Chromes at
- * once exhausted a 2 GB VM (seen live). The installer's option 3 already pauses it (no-op then).
- */
-async function withProxyPaused(fn) {
-  if (process.platform !== 'linux') return fn();
-  const unit = 'gemini-web-proxy.service';
-  const active = spawnSync('systemctl', ['--user', 'is-active', '--quiet', unit]).status === 0;
-  if (active) {
-    console.log(ui.dim('   pausing the proxy while you sign in...'));
-    spawnSync('systemctl', ['--user', 'stop', unit]);
-  }
-  try {
-    return await fn();
-  } finally {
-    if (active) spawnSync('systemctl', ['--user', 'start', unit]);
-  }
-}
+const withProxyPaused = (fn) => pauseProxyAround(fn, { log: (m) => console.log(ui.dim(m)) });
 
 async function runMenuSignIn(baseConfig) {
   const rl = lineReader();
