@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { loadEnvFiles } from './lib/load-env.mjs';
 loadEnvFiles();
+import { spawnSync } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import { interactiveSignIn, refreshSessionFromProfile } from './lib/browser-signin.mjs';
@@ -133,6 +134,26 @@ async function checkSessionLive(accountId) {
   }
 }
 
+/**
+ * On Linux, stop the background proxy service while a sign-in browser is open and start it again
+ * afterwards. The running proxy holds the account's profile, and on small servers two Chromes at
+ * once exhausted a 2 GB VM (seen live). The installer's option 3 already pauses it (no-op then).
+ */
+async function withProxyPaused(fn) {
+  if (process.platform !== 'linux') return fn();
+  const unit = 'gemini-web-proxy.service';
+  const active = spawnSync('systemctl', ['--user', 'is-active', '--quiet', unit]).status === 0;
+  if (active) {
+    console.log(ui.dim('   pausing the proxy while you sign in...'));
+    spawnSync('systemctl', ['--user', 'stop', unit]);
+  }
+  try {
+    return await fn();
+  } finally {
+    if (active) spawnSync('systemctl', ['--user', 'start', unit]);
+  }
+}
+
 async function runMenuSignIn(baseConfig) {
   const rl = lineReader();
   let changed = false;
@@ -199,7 +220,7 @@ async function runMenuSignIn(baseConfig) {
         .toLowerCase();
       fresh = ans.startsWith('y');
     }
-    const res = fresh ? await signInWithFreshProfile(cfg) : await interactiveSignIn(cfg, {});
+    const res = fresh ? await withProxyPaused(() => signInWithFreshProfile(cfg)) : await withProxyPaused(() => interactiveSignIn(cfg, {}));
     await joinPoolAfterSignIn(rl, targetId, baseConfig.configDir);
     changed = true;
     const signedEmail = res.session?.email || res.catalog?.email;
@@ -279,7 +300,7 @@ async function runVerifyUpdate(baseConfig, { updateMode = false, vnc = false, x1
       return;
     }
     const cfg = loadConfig(process.env, { account: 'default' });
-    const res = await interactiveSignIn(cfg, { vnc, x11 });
+    const res = await withProxyPaused(() => interactiveSignIn(cfg, { vnc, x11 }));
     const em = res.session?.email || res.catalog?.email;
     console.log(
       `  ${ui.green('[ok]')} Signed in "default"${em ? ` (${em})` : ''} (${res.catalog.tier}, ${res.cookieCount} cookies)`,
@@ -342,7 +363,7 @@ async function runVerifyUpdate(baseConfig, { updateMode = false, vnc = false, x1
     for (const targetId of targets) {
       const cfg = loadConfig(process.env, { account: targetId });
       try {
-        const res = await interactiveSignIn(cfg, { vnc, x11 });
+        const res = await withProxyPaused(() => interactiveSignIn(cfg, { vnc, x11 }));
         const em = res.session?.email || res.catalog?.email;
         console.log(
           `  ${ui.green('[ok]')} Signed in "${targetId}"${em ? ` (${em})` : ''} (${res.catalog.tier}, ${res.cookieCount} cookies)`,
@@ -447,7 +468,7 @@ async function runInteractive(baseConfig) {
             .toLowerCase();
           fresh = ans.startsWith('y');
         }
-        const res = fresh ? await signInWithFreshProfile(cfg) : await interactiveSignIn(cfg, {});
+        const res = fresh ? await withProxyPaused(() => signInWithFreshProfile(cfg)) : await withProxyPaused(() => interactiveSignIn(cfg, {}));
         await joinPoolAfterSignIn(rl, id, baseConfig.configDir);
         changed = true;
         const signedEmail = res.session?.email || res.catalog?.email;
@@ -593,7 +614,7 @@ Options:
     if (!rawId) throw new Error('Provide an account ID after --add (e.g. --add work)');
     const accountId = sanitizeAccountId(rawId);
     const cfg = loadConfig(process.env, { account: accountId });
-    const res = await interactiveSignIn(cfg, { vnc: args.has('--vnc'), x11: args.has('--x11') });
+    const res = await withProxyPaused(() => interactiveSignIn(cfg, { vnc: args.has('--vnc'), x11: args.has('--x11') }));
     console.log(
       JSON.stringify(
         {

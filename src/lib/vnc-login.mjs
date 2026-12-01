@@ -31,10 +31,17 @@ export function waitForSignInBrowser(
         } catch {}
       }
     };
+    // Ctrl+C, a dropped SSH session (SIGHUP) or a kill (SIGTERM) all cancel: otherwise Chrome,
+    // Xvnc and websockify outlive us (seen live: a lost SSH session left them running until the
+    // 2 GB VM ran out of memory).
+    const STOP_SIGNALS = process.platform === 'win32' ? ['SIGINT'] : ['SIGINT', 'SIGHUP', 'SIGTERM'];
+    const removeSignalHandlers = () => {
+      for (const sig of STOP_SIGNALS) process.removeListener(sig, onStopSignal);
+    };
     const finish = (result) => {
       if (settled) return;
       settled = true;
-      process.removeListener('SIGINT', onSigint);
+      removeSignalHandlers();
       if (rl) {
         rl.close();
         rl = null;
@@ -42,15 +49,15 @@ export function waitForSignInBrowser(
       if (result === 'cancelled') closeChrome();
       resolve(result);
     };
-    const onSigint = () => {
+    const onStopSignal = () => {
       output.write('\n');
       finish('cancelled');
     };
-    process.once('SIGINT', onSigint);
+    for (const sig of STOP_SIGNALS) process.once(sig, onStopSignal);
     chromeProc.once('error', (err) => {
       if (settled) return;
       settled = true;
-      process.removeListener('SIGINT', onSigint);
+      removeSignalHandlers();
       if (rl) rl.close();
       reject(err);
     });
@@ -64,7 +71,10 @@ export function waitForSignInBrowser(
           ? 'Press Enter when you are signed in, or type c + Enter (or Ctrl+C) to cancel.\n'
           : 'Close the Chrome window when you are signed in, or type c + Enter (or Ctrl+C) to cancel.\n',
       );
-      rl = readline.createInterface({ input, output });
+      // terminal: false keeps the TTY in cooked mode, so Ctrl+C stays a real SIGINT (in raw mode
+      // readline swallowed it and nothing was cancelled); the rl SIGINT event is a second path.
+      rl = readline.createInterface({ input, output, terminal: false });
+      rl.on('SIGINT', onStopSignal);
       rl.on('line', (line) => {
         if (/^\s*(c|cancel|q|quit|0)\s*$/i.test(line)) {
           finish('cancelled');

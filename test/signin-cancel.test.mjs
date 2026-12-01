@@ -50,6 +50,16 @@ test('Ctrl+C cancels the sign-in instead of killing the process', async () => {
   assert.equal(process.listenerCount('SIGINT'), 0, 'handler removed afterwards');
 });
 
+test('a dropped SSH session (SIGHUP) also cancels and closes Chrome', { skip: process.platform === 'win32' }, async () => {
+  const chrome = fakeChrome();
+  const { input, output } = fakeTty();
+  const result = waitForSignInBrowser(chrome, { input, output, platform: 'linux' });
+  process.emit('SIGHUP');
+  assert.equal(await result, 'cancelled');
+  assert.deepEqual(chrome.killed, ['SIGTERM']);
+  assert.equal(process.listenerCount('SIGHUP'), 0);
+});
+
 test('Enter finishes on Linux; closing Chrome finishes everywhere', async () => {
   const a = fakeChrome();
   const t1 = fakeTty();
