@@ -122,3 +122,16 @@ test('a stream joined mid-frame resyncs on the next real frame instead of stalli
   const items = parser.feed(`98765\nrest of a frame from another stream"]]]\n${frame.length}\n${frame}`);
   assert.deepEqual(items.map((i) => i.payload), ['payload-ok']);
 });
+
+test('a re-delivered older frame adds nothing and does not rewind the text', async () => {
+  const { computeTextDelta } = await import('../src/lib/proto.mjs');
+  let state = '';
+  let streamed = '';
+  for (const frameText of ['1 2', '1 2 3 4', '1 2', '1 2 3 4 5 6']) {
+    const { delta, nextText } = computeTextDelta(state, frameText);
+    streamed += delta;
+    state = nextText;
+  }
+  assert.equal(streamed, '1 2 3 4 5 6');
+  assert.equal(state, '1 2 3 4 5 6');
+});

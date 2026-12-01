@@ -222,6 +222,8 @@ export function loadConfig(env = process.env, overrides = {}) {
     temporaryChat: (env.GEMINI_WEB_TEMP_CHAT ?? (fileConfig.temporaryChat === false ? '0' : '1')) !== '0',
     requestTimeoutMs: Number.isFinite(Number(timeoutRaw)) && Number(timeoutRaw) > 0 ? Number(timeoutRaw) : 300000,
     // requestTimeoutMs restarts on every new piece of output; maxTurnMs caps the whole turn.
+    // Silence after part of an answer that ends the turn as cut at the length limit.
+    outputIdleMs: Number(env.GEMINI_WEB_OUTPUT_IDLE_MS ?? fileConfig.outputIdleMs) > 0 ? Number(env.GEMINI_WEB_OUTPUT_IDLE_MS ?? fileConfig.outputIdleMs) : 120000,
     maxTurnMs: Number.isFinite(Number(maxTurnRaw)) && Number(maxTurnRaw) > 0 ? Number(maxTurnRaw) : 1800000,
     // Cancel a turn when Gemini has not streamed a single frame (cid/rid/text) within this window.
     // 0 disables the watchdog (only requestTimeoutMs applies).

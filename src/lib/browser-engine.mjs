@@ -889,7 +889,7 @@ class GeminiTab {
       const stopped = stop ? await this._stopGeneration() : false;
       if (stopped) await sleep(400);
       await this._navigateFresh(APP_URL, 20000);
-      this.log.info(`Gemini tab reset after failed turn${reason ? ` (${reason})` : ''}.`);
+      this.log.info(`Gemini tab reset after ${/cut at/.test(reason) ? 'an unfinished' : 'failed'} turn${reason ? ` (${reason})` : ''}.`);
     } catch (err) {
       this.log.warn(`Gemini tab reset failed (${err.message}); discarding the tab.`);
       await this.engine._discardTab(this).catch(() => {});
@@ -1914,6 +1914,7 @@ class GeminiTab {
       // own end-of-stream marker while the reply is still streaming on the first, which ended the
       // turn with an empty answer. Only the channel that carried this turn's data can end it.
       const turnChannels = new Set();
+      const lastSeqByChannel = new Map();
       const channelOf = (event) => {
         try {
           const u = new URL(event.url || '');
@@ -1983,11 +1984,14 @@ class GeminiTab {
         let settled = false;
         let finishGraceTimer = null;
         let firstFrameTimer = null;
+        let outputIdleTimer = null;
+        let armOutputIdle = () => {};
         let domTimer = null;
 
         const cleanup = () => {
           if (finishGraceTimer) clearTimeout(finishGraceTimer);
           if (firstFrameTimer) clearTimeout(firstFrameTimer);
+          if (outputIdleTimer) clearTimeout(outputIdleTimer);
           if (domTimer) clearInterval(domTimer);
           clearTimeout(overallTimer);
           signal?.removeEventListener('abort', onAbort);
@@ -1996,7 +2000,7 @@ class GeminiTab {
           }
         };
 
-        const completeSuccess = async () => {
+        const completeSuccess = async (truncated = false) => {
           if (settled) return;
           settled = true;
           cleanup();
@@ -2023,6 +2027,7 @@ class GeminiTab {
             firstFrameMs,
             timings: timingsNow(),
             mediaUrls: [...mediaUrls],
+            truncated,
           });
         };
 
@@ -2058,10 +2063,31 @@ class GeminiTab {
             );
             err.statusCode = 504;
             err.errorCode = 'gemini_timeout';
+            this.log.warn(
+              `Turn timed out; stream so far: ${streamStats.events} events, ${streamStats.streams.size} streams, ` +
+                `${streamStats.items} frames, ${streamStats.decoded} decoded (last phase ${streamStats.lastPhase || 'none'}).`,
+            );
+            dumpRawEvents('timeout');
             fail(err);
           }, wait);
         };
         armOverall();
+        // Gemini Web stops a long answer at about 30k output tokens without a completion frame:
+        // only keep-alives follow. After this much silence mid-answer the turn ends with what
+        // arrived and is reported as cut at the length limit (finish_reason "length").
+        const outputIdleMs = Number(this.config.outputIdleMs) > 0 ? Number(this.config.outputIdleMs) : 120000;
+        armOutputIdle = () => {
+          if (tool) return;
+          if (outputIdleTimer) clearTimeout(outputIdleTimer);
+          outputIdleTimer = setTimeout(() => {
+            if (settled || !prevText) return;
+            this.log.warn(
+              `Gemini sent no new output for ${Math.round(outputIdleMs / 1000)}s after ${prevText.length} characters without finishing; ` +
+                'returning the answer as cut at the length limit.',
+            );
+            void completeSuccess(true);
+          }, outputIdleMs);
+        };
 
         if (firstFrameWindow > 0) {
           // A stalled model still sends the conversation-id frame within ~1.5s and then goes silent,
@@ -2127,7 +2153,15 @@ class GeminiTab {
             if (event.kind === 'chunk' && event.chunk) {
               const items = parserFor(event).feed(event.chunk);
               streamStats.items += items.length;
+              const channel = channelOf(event);
               for (const item of items) {
+                // Frames carry a per-channel sequence number; one seen already is a re-delivery.
+                const seq = Number(item.seq);
+                if (Number.isFinite(seq)) {
+                  const last = lastSeqByChannel.get(channel);
+                  if (last != null && seq <= last) continue;
+                  lastSeqByChannel.set(channel, seq);
+                }
                 const frame = decodeAnyFrame(item.payload);
                 if (!frame) continue;
                 streamStats.decoded += 1;
@@ -2183,6 +2217,7 @@ class GeminiTab {
                 }
 
                 if ((thinkingDelta || contentDelta) && Date.now() - overallArmedAt > 2000) armOverall();
+                if (contentDelta) armOutputIdle();
                 if ((thinkingDelta || contentDelta) && typeof onDelta === 'function') {
                   try {
                     onDelta({
@@ -2261,6 +2296,9 @@ class GeminiTab {
         await this._recoverAfterFailure(err.code || err.errorCode || 'turn failed', { stop: tool !== 'video' });
         throw err;
       }
+      // A reply cut at the length limit may still be running in the page (and busy enough to
+      // time out the next turn's DevTools calls): stop it and start the next turn clean.
+      if (result?.truncated) await this._recoverAfterFailure('answer cut at the length limit');
       return result;
     }
   }

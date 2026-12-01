@@ -4,7 +4,7 @@
  * gemini-web-proxy. Not part of `npm test`; every run spends the account's quota.
  *
  *   node scripts/measure-limits.mjs context --model gemini-4-hydrogen --tokens 100000,300000
- *   node scripts/measure-limits.mjs output  --model gemini-4-hydrogen [--lines 30000]
+ *   node scripts/measure-limits.mjs output  --model gemini-4-hydrogen [--lines 30000] [--format list|numbers]
  *
  * Options: --base-url http://127.0.0.1:4458/v1, --api-key KEY, --account <id> (X-Gemini-Account),
  *          --effort low|medium|high, --out <file.jsonl> (one JSON line per run is appended).
@@ -112,7 +112,24 @@ function buildContextPrompt(tokens, seed = 1) {
   return { prompt: lines.join('\n'), codeWord, markers: marker, target, missing: missing.filter((n) => n < marker) };
 }
 
-function buildOutputPrompt(n) {
+function buildOutputPrompt(n, format = 'list') {
+  // "numbers": one line of bare numbers. On the new UI every stream update re-sends the whole
+  // answer as a formatted tree (a node per list item): a long list made each poll ~270 MB and
+  // stopped the stream, while plain text stays one text node.
+  // "words": one paragraph of an English sentence (about 10 tokens per 44 characters), to tell a
+  // token limit (digits are one token each) from a size limit.
+  if (format === 'words') {
+    return [
+      `Write the sentence "the quick brown fox jumps over the lazy dog" ${n} times in a row, as one single paragraph, separated by single spaces, with no numbering.`,
+      'Write every repetition. Do not skip, abbreviate, summarize, use "..." or a code block, and add no other text before or after. Long output is expected and supported.',
+    ].join('\n');
+  }
+  if (format === 'numbers') {
+    return [
+      `Write every whole number from 1 to ${n} in order, separated by single spaces, all on one line.`,
+      'Write every single number. Do not skip, abbreviate, summarize, use "..." or a code block, and add no other text before or after. Long output is expected and supported.',
+    ].join('\n');
+  }
   return [
     `Write a numbered list from 1 to ${n}, one item per line, in exactly this format:`,
     '1. apple',
@@ -250,24 +267,35 @@ if (mode === 'context') {
   }
 } else {
   const n = Number(option('lines', '30000')) || 30000;
+  const format = option('format', 'list');
   const before = await quota();
-  console.error(`output ${model}: list of ${n} lines...`);
-  const r = await chat(buildOutputPrompt(n));
-  const nums = [...String(r.text).matchAll(/^\s*(\d+)\.\s/gm)].map((m) => Number(m[1]));
+  console.error(`output ${model}: ${format} up to ${n}...`);
+  const r = await chat(buildOutputPrompt(n, format));
+  const nums =
+    format === 'numbers'
+      ? String(r.text).trim().split(/\s+/).filter((w) => /^\d+$/.test(w)).map(Number)
+      : [...String(r.text).matchAll(/^\s*(\d+)\.\s/gm)].map((m) => Number(m[1]));
   const digits = (String(r.text).match(/\d/g) || []).length;
   const lines = String(r.text).split('\n').filter((l) => l.trim()).length;
+  const sentences = (String(r.text).match(/the quick brown fox jumps over the lazy dog/gi) || []).length;
   record({
     mode,
+    format,
     model,
     effort: effort || null,
     asked: n,
     chars: r.text.length,
     lines,
     lastNumber: nums.length ? nums[nums.length - 1] : null,
-    endsMidLine: !/\bapple\s*$/.test(String(r.text)),
-    // Gemini's tokenizer splits every digit into its own token; ". apple\n" is about 3 more.
-    estTokens: digits + lines * 3,
+    // Every number once and in order: a duplicated or rewound stream shows up here.
+    inOrder: nums.length > 0 && nums.every((v, i) => v === i + 1 || (i === nums.length - 1 && String(i + 1).startsWith(String(v)))),
+    endsMidLine:
+      format === 'numbers' ? !String(r.text).trim().endsWith(String(n)) : !/\bapple\s*$/.test(String(r.text)),
+    // Gemini's tokenizer splits every digit into its own token; ". apple\n" is about 3 more per
+    // line, a separating space about 1 per number.
+    estTokens: format === 'numbers' ? digits + nums.length : digits + lines * 3,
     charsOver4: Math.round(r.text.length / 4),
+    ...(format === 'words' ? { sentences, estTokens: sentences * 10 } : {}),
     reasoningChars: r.reasoningChars,
     tail: String(r.text).slice(-160),
     error: r.error,

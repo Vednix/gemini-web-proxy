@@ -123,8 +123,8 @@ test('createProxyServer serves /health, /v1/models, chat SSE with reasoning_cont
     })).json();
     assert.equal(models.data.length, 3);
     const neonModel = models.data.find((m) => m.id === 'gemini-4-neon');
-    assert.equal(neonModel.context_length, 500_000);
-    assert.equal(neonModel.max_output_tokens, 65_536);
+    assert.equal(neonModel.context_length, 100_000);
+    assert.equal(neonModel.max_output_tokens, 20_000);
     assert.equal(neonModel.capabilities.reasoning, true);
     assert.deepEqual(neonModel.supported_parameters, ['tools', 'tool_choice', 'reasoning_effort']);
 

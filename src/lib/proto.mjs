@@ -420,6 +420,12 @@ export function computeTextDelta(previous, current) {
   if (next.startsWith(prev)) {
     return { delta: next.slice(prev.length), nextText: next };
   }
+  // An older frame delivered again (WebChannel re-sends frames when a stream is re-opened):
+  // nothing new. Adopting its shorter text made the next frame re-send everything after it,
+  // so streaming clients got the answer duplicated many times over.
+  if (prev.startsWith(next)) {
+    return { delta: '', nextText: prev };
+  }
   let common = 0;
   const max = Math.min(prev.length, next.length);
   while (common < max && prev[common] === next[common]) {

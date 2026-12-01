@@ -80,6 +80,31 @@ write one selector or one interaction that serves every variant (see the princip
 - **Large prompts are slow to paste.** CDP timeouts scale with the prompt size in
   `_insertPromptAndSend`.
 
+## Reply-reading pitfalls (found 2026-12-01 with very long prompts and answers)
+
+- **The page aborts each long poll as soon as it has parsed a frame**, often inside the same
+  `readystatechange` the proxy listens to, which resets `responseText` before the proxy's
+  listener runs. The interceptor therefore reads the response when the page reads it (a
+  `responseText` getter hook) and on `abort`/`loadend`, never only on its own event.
+- **One parser per request.** Several streams run at once (an upload's, the reply's); their
+  length-prefixed frames must not be fed to one buffer. `WebChannelStreamParser` also skips a
+  digits line that is not followed by `[`, so a stream joined mid-frame resyncs.
+- **The old UI keeps two WebChannel sessions** (URL parameter `SID`); the second sends its own
+  end marker (`IgA=`) while the reply still streams on the first. Only the channel that carried
+  the turn's data can end the turn. On the new UI, closing a poll means nothing: only phase
+  `COMPLETED` ends a turn.
+- **Frames are re-delivered** when a stream re-opens: skip a sequence number already seen on the
+  channel, and never let a shorter, older text replace a newer one (it made the next frame
+  stream the whole answer again).
+- **New-UI frames carry the whole answer each time**, as a formatted tree (a node per list item).
+  A long list made single polls of ~270 MB and stalled the page; Gemini also stops long answers
+  without a completion frame (handled as `finish_reason: "length"` after `GEMINI_WEB_OUTPUT_IDLE_MS`).
+- **Don't click buttons by their text alone**: the attachment's Remove button has the text
+  `close` (an icon ligature). `_dismissOverlays` matches `aria-label` first and skips the
+  attached-files list; attachments are verified (`ul[aria-label="Attached files"]`) before Send.
+- `GEMINI_WEB_STALL_DUMP=<dir>` writes the raw stream of a stalled, empty or timed-out turn; it
+  holds the conversation, so keep it local.
+
 `GEMINI_WEB_DEBUG=1` logs the step timings of each model switch
 (`Model UI selection: ... steps=open=..,option=..,submenu=..,level=..,closed=..`) and the aspect-ratio
 outcome, which is the fastest way to see which step waits out a timeout.

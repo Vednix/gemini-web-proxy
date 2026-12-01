@@ -59,7 +59,7 @@ test('parseAccountModels unlocks Hydrogen + Neon with canonical IDs and locks Ca
 
   const hydro = catalog.models.find((m) => m.id === 'gemini-4-hydrogen');
   assert.deepEqual(hydro.thinkingLevels, ['low', 'medium', 'high']);
-  assert.equal(hydro.window, 500_000);
+  assert.equal(hydro.window, 100_000);
   assert.equal(hydro.contextWindow, 1_000_000);
 
   const carbonLocked = catalog.models.filter((m) => m.id === 'gemini-4-carbon');
@@ -95,15 +95,15 @@ test('parseAccountModels unlocks Carbon on Ultra and resolves reasoning_effort, 
   assert.equal(oc.reasoning, true);
   assert.equal(oc.tool_call, true);
   assert.equal(oc.attachment, true);
-  assert.equal(oc.limit.context, 500_000);
+  assert.equal(oc.limit.context, 100_000);
   assert.deepEqual(Object.keys(oc.variants), ['low', 'medium', 'high']);
   assert.deepEqual(oc.modalities.input, ['text', 'image', 'pdf']);
 
   const oai = toOpenAIModelObject(resolved, 'gemini-web');
   assert.equal(oai.object, 'model');
   assert.equal(oai.owned_by, 'gemini-web');
-  assert.equal(oai.context_length, 500_000);
-  assert.equal(oai.max_output_tokens, 65_536);
+  assert.equal(oai.context_length, 100_000);
+  assert.equal(oai.max_output_tokens, 20_000);
   assert.equal(oai.capabilities.reasoning, true);
   assert.deepEqual(oai.supported_parameters, ['tools', 'tool_choice', 'reasoning_effort']);
   assert.equal(oai.gemini_web.thinking_code, 2);

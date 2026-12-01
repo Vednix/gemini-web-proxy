@@ -67,6 +67,8 @@ node scripts/check-system-prompt.mjs --runs 3
 | `GEMINI_WEB_NO_SANDBOX` | `0` | Set `1` to force `--no-sandbox` on Linux |
 | `GEMINI_WEB_TIMEOUT_MS` | `300000` | No-new-output timeout per turn, in ms |
 | `GEMINI_WEB_MAX_TURN_MS` | `1800000` | Whole-turn limit, in ms |
+| `GEMINI_WEB_OUTPUT_IDLE_MS` | `120000` | Silence mid-answer that ends the turn as cut at the output limit, in ms |
+| `GEMINI_WEB_STALL_DUMP` | _(off)_ | Directory for raw stream dumps of stalled/empty/timed-out turns |
 | `GEMINI_WEB_VIDEO_WAIT_MS` | `600000` | How long to wait for an asynchronous Veo result after Gemini says "check back later" |
 | `GEMINI_WEB_VIDEO_CHAT_MODEL` | `gemini-4-hydrogen` | Chat model that drives the video tool |
 | `GEMINI_WEB_VIDEO_TEMP_CHAT` | `0` | `1` runs video turns in Temporary Chat (then delayed Veo results cannot be collected) |

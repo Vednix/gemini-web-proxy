@@ -987,6 +987,8 @@ export function createProxyServer({
               });
               scheduleQuotaRefresh(slot);
 
+              // Gemini stopped a long answer without finishing it (about 30k output tokens).
+              if (finalTurn?.truncated && parsed.finishReason === 'stop') parsed = { ...parsed, finishReason: 'length' };
               if (!res.writableEnded) {
                 if (stagedState.hasTools) {
                   if (parsed.content) {
@@ -1085,6 +1087,8 @@ export function createProxyServer({
             parsed = parseEmulatedResponse(turn.text, stagedState.activeTools, body.tool_choice);
           }
 
+          // Gemini stopped a long answer without finishing it (about 30k output tokens).
+          if (turn.truncated && parsed.finishReason === 'stop') parsed = { ...parsed, finishReason: 'length' };
           warnIfSilentDowngrade(logger, resolvedModel, turn, slot.accountId, catalog);
           logChatSummary(logger, config, logLabel, slot.accountId, parsed, turn.timings);
           const textToks = estimateTextTokens(turn.text);

@@ -1,6 +1,6 @@
 # Models
 
-What each **Google Gemini Web** model really does through `gemini-web-proxy`, measured live in November 2026 against real web sessions (`processSession` WebChannel). See [README.md](../README.md) for setup and [PROTOCOL.md](PROTOCOL.md) for wire details.
+What each **Google Gemini Web** model really does through `gemini-web-proxy`, measured live against real web sessions (November 2026; context and output limits 2026-12-01). See [README.md](../README.md) for setup and [PROTOCOL.md](PROTOCOL.md) for wire details.
 
 ## Canonical Model IDs & Thinking Levels
 
@@ -22,20 +22,62 @@ Instead of exposing separate OpenAI model IDs per thinking depth (`-low`, `-medi
 
 ## Context Windows, Output Limits & Capabilities
 
-Every chat model unlocked on your account supports **text**, **images** (`image_url`), **PDF / document uploads** (`file` / `input_file`), and **tool calls** (`tools` via strict JSON envelope emulation). `GET /v1/models` returns these real capabilities (`capabilities`, `architecture`, `supported_parameters`, `context_length`, `max_output_tokens`).
+Every chat model unlocked on your account supports **text**, **images** (`image_url`), **PDF / document uploads** (`file` / `input_file`), and **tool calls** (`tools` via strict JSON envelope emulation). `GET /v1/models` returns these capabilities (`capabilities`, `architecture`, `supported_parameters`, `context_length`, `max_output_tokens`).
 
-| Model ID | Catalogue Context | Advertised Safe Window (`context_length`) | Max Output (`max_output_tokens`) | Reasoning | Vision & PDF | Tools | Notes |
+| Model ID | Catalogue context | `context_length` (measured, see below) | `max_output_tokens` | Reasoning | Vision & PDF | Tools | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `gemini-4-hydrogen` | `1,000,000` | **`500,000`** | `65,536` | Yes (`low`/`medium`/`high`) | Yes | Yes | Fast general & coding workhorse |
-| `gemini-4-neon` | `1,000,000` | **`500,000`** | `65,536` | Yes (`low`/`medium`/`high`) | Yes | Yes | Strongest reasoning model on AI Pro |
-| `gemini-4-carbon` | `1,000,000` | **`500,000`** | `65,536` | Yes (`low`/`medium`/`high`) | Yes | Yes | Requires Google AI Ultra (`403` if locked) |
-| `gemini-4-auto` | `1,000,000` | **`128,000`** | `65,536` | Yes (auto) | Yes | Yes | Google-side dynamic router |
-| `gemini-3.5-flash-lite` | `128,000` | **`105,000`** _(live verified)_ | `8,192` | No | Yes | Yes | Fast fallback; zero compaction up to `420,000` chars (`~105k` tokens) |
+| `gemini-4-hydrogen` | `1,000,000` | **`100,000`** | `20,000` | Yes (`low`/`medium`/`high`) | Yes | Yes | Fast general & coding workhorse; the most reliable with long prompts |
+| `gemini-4-neon` | `1,000,000` | **`100,000`** | `20,000` | Yes (`low`/`medium`/`high`) | Yes | Yes | Strongest reasoning on AI Pro; often does not start on long attached prompts (below) |
+| `gemini-4-carbon` | `1,000,000` | **`100,000`** | `20,000` | Yes (`low`/`medium`/`high`) | Yes | Yes | Requires Google AI Ultra (`403` if locked); not measured |
+| `gemini-4-auto` | `1,000,000` | **`100,000`** | `20,000` | Yes (auto) | Yes | Yes | Google-side router; what it reads depends on the model it picks |
+| `gemini-3.5-flash-lite` | `128,000` | `105,000` | `8,192` | No | Yes | Yes | No longer in the model menu of the measured accounts (2026-12-01) |
 
-### Why Gemini 4 Advertises `500,000` (`window`) Instead of `1,000,000`
-OpenCode, Codex, and similar coding harnesses trigger client-side conversation compaction near `context_length - max_output_tokens`. Advertising a `500,000`-token working window keeps headroom for Chromium DOM paste/WebChannel serialization, system prompt framing, and large multi-file tool results before hitting slow composer insertion or server limits.
+## Measured limits (2026-12-01)
 
-- **Empirical `3.5 Flash-Lite` Needle-in-Haystack Measurement (2026-11-30)**: Prompts tested live at `60,000` chars (~15k tokens), `240,000` chars (~60k tokens), and `420,000` chars (~105k tokens) accurately recalled exact start, middle, and end markers (`K_START_777`, `K_MID_888`, `K_END_999`) with zero silent truncation. Large prompts (`> 4,000` chars) use fast DOM paste in `BrowserEngine`.
+Measured through the proxy with `scripts/measure-limits.mjs` on two Google AI Pro accounts, one on each Gemini UI (`base-ui` and `classic`, see [UI-ADAPTATION.md](UI-ADAPTATION.md)). Gemini Web reports no token counts: sizes are the proxy's own estimate (characters / 4, what clients compact on).
+
+**How a long prompt reaches Gemini.** The chat box keeps at most 32,000 characters, so a longer request travels as an attached `full-request.txt`, with the end of the request, the tool definitions and the response format repeated in the box. What Gemini reads of a long prompt is therefore what it reads of an attached file.
+
+### Context: read whole up to ~100k tokens, searched above
+
+The prompt: a code word on the first line, a `=== MARKER nnnn ===` line every ~5k tokens with two numbers left out (about 37% and 71% in), numbered records in between. The question at the end asks for the code word, the first and last marker seen, one record about 3% in copied word for word, and the marker numbers left out. A search through the file finds the first four; only reading the whole text names what is absent.
+
+| model | read whole (missing markers named) | found by search (code word, first/last marker, record) |
+| --- | --- | --- |
+| `gemini-4-hydrogen` | 50k, 100k (3 of 3) | every size tried: 50k to **3M tokens** (12M characters), both UIs |
+| | not at 120k, 150k, 200k, 300k-3M (`null`), 175k and 250k (wrong numbers) | |
+| `gemini-4-auto` | 20k, 50k, 100k (another 100k run read only the part in the chat box) | 300k: code word and record yes, markers no; 500k and 1M: only the first ~100k tokens of the file (last marker seen 20 of 100/200) |
+| `gemini-4-neon` | not measured: on the measured account it did not start answering on 50k-300k attached prompts (stall, then the Hydrogen fallback answered) | 500k and 1M: all correct (97 s, 160 s) |
+
+So above ~100k tokens Gemini Web no longer reads an attached request as a whole: it looks things up in it. A specific function or error message from early in a long agent session is still found; anything that needs the whole history at once (what changed overall, what is missing, consistency across files) is not. This is why `context_length` is **100,000**: clients that compact on it (Codex, OpenCode) summarize the conversation before Gemini starts searching it. The Gemini 4 catalogue's 1M figure is the model's, not what the web app gives an attached file.
+
+Other observations on long prompts:
+
+- **Neon** thinks for minutes on large attachments. On the new UI such a turn sometimes moves to phase `RESUMABLE` (Gemini finishes it in the background and closes the stream) or ends with "Sorry, something went wrong"; the proxy then retries once on `GEMINI_WEB_STALL_FALLBACK` (Hydrogen). A turn that reports phase `STREAMING` without output gets a second watchdog window before that.
+- **Time to answer** with Hydrogen: 15-30 s for most sizes up to 3M tokens; occasionally 60-150 s (Gemini's own slow start, not the size).
+
+### Output: one answer stops at ~24k characters (new UI) / ~65k (old UI)
+
+Asked to write every number from 1 to 40,000 on one line (Gemini splits digits into single tokens, so this is close to one token per character):
+
+| UI | model | where it stopped | how |
+| --- | --- | --- | --- |
+| new (`base-ui`) | `gemini-4-hydrogen` low / medium / high | 24,507 / 24,257 / 24,245 characters (numbers 1-5,123 / 5,073 / 5,070, all in order) | the stream goes quiet without a completion frame |
+| new (`base-ui`) | `gemini-4-auto` | 28,357 characters (1-5,893), then a WebChannel error | |
+| old (`classic`) | `gemini-4-hydrogen` | ~65,000 characters (1-12,713), then Gemini's own "an error doing what you asked" banner | |
+
+A numbered list (`1. apple` per line) stopped much earlier on the new UI (518-1,168 lines): the new UI re-sends the whole answer as a formatted tree with every stream update (a node per list item), which reached ~270 MB per long poll and stalled the page itself. Requests to repeat a sentence thousands of times were refused by both models ("I cannot output 4,000 repetitions...").
+
+What the proxy does: when an answer stops mid-way without finishing (`GEMINI_WEB_OUTPUT_IDLE_MS`, 120 s of silence after some output), the turn ends with what arrived and `finish_reason: "length"`, and the tab is stopped and reloaded. `max_output_tokens` is 20,000, a fifth of the context window (clients compact at context minus output).
+
+### Reproduce
+
+```bash
+node scripts/measure-limits.mjs context --model gemini-4-hydrogen --tokens 50000,100000,150000 --account <id>
+node scripts/measure-limits.mjs output  --model gemini-4-hydrogen --format numbers --lines 40000 --account <id>
+```
+
+Every run spends the account's quota; a 3M-token prompt is a 12 MB upload. `--out file.jsonl` keeps one JSON line per run.
 
 ---
 

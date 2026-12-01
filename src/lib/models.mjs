@@ -10,6 +10,12 @@ export const THINKING_CODE_TO_KEY = Object.freeze({
   2: 'high',
 });
 
+// window: the context Gemini Web really reads, measured 2026-12-01 (docs/MODELS.md): a request
+// longer than the 32,000-character chat box travels as an attached file, and Gemini reads an
+// attached file whole only up to about 100k tokens; above that it searches it (finds a code word
+// or a record anywhere, but cannot reason over the whole). outputLimit: a fifth of the window
+// (clients compact at window - output); Gemini cut single answers at ~24k characters on the new
+// UI and ~65k on the old one.
 export const KNOWN_MODELS_FALLBACK = [
   {
     modelId: '8c46e95b1a07cecc',
@@ -20,8 +26,8 @@ export const KNOWN_MODELS_FALLBACK = [
     supportsThinking: false,
     defaultThinkingCode: null,
     contextWindow: 1_000_000,
-    window: 128_000,
-    outputLimit: 65_536,
+    window: 100_000,
+    outputLimit: 20_000,
   },
   {
     modelId: '56fdd199312815e2',
@@ -32,8 +38,8 @@ export const KNOWN_MODELS_FALLBACK = [
     supportsThinking: true,
     defaultThinkingCode: 4,
     contextWindow: 1_000_000,
-    window: 500_000,
-    outputLimit: 65_536,
+    window: 100_000,
+    outputLimit: 20_000,
   },
   {
     modelId: 'e6fa609c3fa255c0',
@@ -44,8 +50,8 @@ export const KNOWN_MODELS_FALLBACK = [
     supportsThinking: true,
     defaultThinkingCode: 4,
     contextWindow: 1_000_000,
-    window: 500_000,
-    outputLimit: 65_536,
+    window: 100_000,
+    outputLimit: 20_000,
   },
   {
     modelId: '95a4c0abcba24364',
@@ -56,8 +62,8 @@ export const KNOWN_MODELS_FALLBACK = [
     supportsThinking: true,
     defaultThinkingCode: 4,
     contextWindow: 1_000_000,
-    window: 500_000,
-    outputLimit: 65_536,
+    window: 100_000,
+    outputLimit: 20_000,
   },
   {
     modelId: 'cf41b0e0dd7d53e5',
@@ -389,8 +395,8 @@ export function parseAccountModels(otAQ7b, jSf9Qc = null) {
         thinkingKey: null,
         unlocked,
         contextWindow: known?.contextWindow || 1_000_000,
-        window: known?.window || 128_000,
-        outputLimit: known?.outputLimit || 65_536,
+        window: known?.window || 100_000,
+        outputLimit: known?.outputLimit || 20_000,
         capabilities: {
           reasoning: !isFlashLite,
           vision: true,
@@ -441,8 +447,8 @@ export function parseAccountModels(otAQ7b, jSf9Qc = null) {
       thinkingKey: defaultKey,
       unlocked,
       contextWindow: known?.contextWindow || 1_000_000,
-      window: known?.window || 500_000,
-      outputLimit: known?.outputLimit || 65_536,
+      window: known?.window || 100_000,
+      outputLimit: known?.outputLimit || 20_000,
       capabilities: {
         reasoning: true,
         vision: true,
@@ -509,8 +515,8 @@ export function normalizeCatalogModels(catalog) {
       id: baseId,
       name: String(first.name || baseId).replace(/\s+\((Low|Medium|High)\)$/i, ''),
       contextWindow: known?.contextWindow || first.contextWindow || 1_000_000,
-      window: first.window || known?.window || 500_000,
-      outputLimit: known?.outputLimit || first.outputLimit || 65_536,
+      window: first.window || known?.window || 100_000,
+      outputLimit: known?.outputLimit || first.outputLimit || 20_000,
       thinkingLevels,
       thinkingKey: defaultKey,
       thinkingLabel: defaultInfo?.label || null,
@@ -637,8 +643,8 @@ export function openCodeModel(model) {
     name: model.name,
     attachment: true,
     limit: {
-      context: model.window || model.contextWindow || 500_000,
-      output: model.outputLimit || 65_536,
+      context: model.window || model.contextWindow || 100_000,
+      output: model.outputLimit || 20_000,
     },
     modalities: {
       input: ['text', 'image', 'pdf'],
@@ -665,8 +671,8 @@ export function toOpenAIModelObject(model, providerID = 'gemini-web') {
     created: 1764000000,
     owned_by: providerID || 'gemini-web',
     name: model.name,
-    context_length: model.window || model.contextWindow || 500_000,
-    max_output_tokens: model.outputLimit || 65_536,
+    context_length: model.window || model.contextWindow || 100_000,
+    max_output_tokens: model.outputLimit || 20_000,
     capabilities: {
       tools,
       reasoning,

@@ -66,7 +66,7 @@ test('buildOpenCodeConfigPatch preserves unrelated providers and configures gemi
 
     const writtenOc = JSON.parse(readFileSync(ocPath, 'utf8'));
     assert.deepEqual(Object.keys(writtenOc.provider['gemini-web'].models['gemini-4-neon'].variants), ['low', 'medium', 'high']);
-    assert.equal(writtenOc.provider['gemini-web'].models['gemini-4-neon'].limit.context, 500000);
+    assert.equal(writtenOc.provider['gemini-web'].models['gemini-4-neon'].limit.context, 100000);
     const drift = configDrift(catalog, writtenOc, 'gemini-web');
     assert.equal(drift.changed, false);
 
