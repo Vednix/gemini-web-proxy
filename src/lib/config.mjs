@@ -231,6 +231,9 @@ export function loadConfig(env = process.env, overrides = {}) {
     browserIdleMs: Number.isFinite(Number(idleMsRaw)) && Number(idleMsRaw) >= 0 ? Number(idleMsRaw) : 600000,
     // Pause Gemini's decorative infinite animations (a CPU core per idle tab without a GPU).
     pauseAnimations: (env.GEMINI_WEB_PAUSE_ANIMATIONS ?? (fileConfig.pauseAnimations === false ? '0' : '1')) !== '0',
+    // Gemini's chat box keeps at most 32,000 characters and silently drops the rest; longer prompts
+    // are sent as an attached text file (see overflowPromptToFile in browser-engine.mjs).
+    inlinePromptMax: Math.min(31000, Math.max(4000, Number(env.GEMINI_WEB_INLINE_PROMPT_MAX ?? fileConfig.inlinePromptMax ?? 30000) || 30000)),
     // Gemini tabs per account inside one Chromium: turns for the same account run in parallel up to this.
     tabsPerAccount: clampTabsPerAccount(tabsRaw, defaultTabs),
     debug: env.GEMINI_WEB_DEBUG === '1' || fileConfig.debug === true,

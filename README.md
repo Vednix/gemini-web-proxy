@@ -223,6 +223,7 @@ Optional configuration can be stored in `<configDir>/env` (`%APPDATA%\gemini-web
 | `GEMINI_WEB_STEALTH` | `1` | Hide automation signals (webdriver, `HeadlessChrome` UA, 800x600 screen); `0` turns it off |
 | `GEMINI_WEB_VNC_PUBLIC` | unset | `1`: noVNC sign-in reachable from the network (one-time password) without asking |
 | `GEMINI_WEB_PAUSE_ANIMATIONS` | `1` | Pause Gemini's decorative infinite animations (a CPU core per idle tab on machines without a GPU); `0` keeps them |
+| `GEMINI_WEB_INLINE_PROMPT_MAX` | `30000` | Prompts longer than this go to Gemini as an attached `full-request.txt` (the chat box keeps only 32,000 characters) |
 | `GEMINI_WEB_TEMP_CHAT` | `1` | Set `0` to persist API turns in Gemini Web chat history |
 | `GEMINI_WEB_NO_SANDBOX` | `0` | Set `1` to add `--no-sandbox` on Linux (auto-enabled when running as root) |
 | `GEMINI_WEB_TIMEOUT_MS` | `300000` | Default per-turn generation timeout in milliseconds |

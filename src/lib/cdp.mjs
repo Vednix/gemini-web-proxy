@@ -157,6 +157,15 @@ export class CdpClient {
     });
   }
 
+  /** Reject every in-flight call now (e.g. the target crashed and will never answer). */
+  failPending(err) {
+    for (const [, waiter] of this.pending) {
+      clearTimeout(waiter.timer);
+      waiter.reject(err);
+    }
+    this.pending.clear();
+  }
+
   on(method, handler) {
     let set = this.listeners.get(method);
     if (!set) {

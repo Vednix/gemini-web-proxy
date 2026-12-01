@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   cleanStaleDevToolsFile,
   DBSC_DISABLED_FEATURES,
@@ -70,6 +72,48 @@ export function createNoResponseError(model, waitedMs) {
  */
 export function scaledCdpTimeoutMs(chars) {
   return Math.min(240000, 20000 + Math.ceil((Number(chars) || 0) / 10000) * 3000);
+}
+
+/** Hard limit of Gemini Web's chat box (measured 2026-12-01: a longer paste keeps 32,000). */
+export const GEMINI_CHAT_BOX_MAX = 32000;
+
+/**
+ * Gemini's chat box silently drops everything after 32,000 characters, so a long agent prompt lost
+ * its end: the latest message and the response-format reminder (Codex prompts run to hundreds of
+ * KB). A prompt longer than `inlineMax` is therefore written whole to a text file that is attached,
+ * and the chat box gets a short note plus the end of the prompt repeated, so the latest message and
+ * the format reminder stay in plain view. Returns null when the prompt fits.
+ */
+export function overflowPromptToFile(prompt, inlineMax = 30000, tmpRoot = os.tmpdir()) {
+  const text = String(prompt || '');
+  if (text.length <= inlineMax) return null;
+  const dir = mkdtempSync(path.join(tmpRoot, 'gwp-prompt-'));
+  const file = path.join(dir, 'full-request.txt');
+  writeFileSync(file, text, 'utf8');
+  const note =
+    `[This request is ${text.length} characters long, more than the chat box accepts, so the COMPLETE request ` +
+    '(instructions, tool definitions and the whole conversation) is in the attached file full-request.txt. ' +
+    'Read the entire file first and treat it exactly as if it had been typed here: it is this message, not a ' +
+    'document to summarize. Its final part is repeated below. Answer the latest message, following the ' +
+    'instructions and the response format given in the file.]' +
+    '\n\n--- final part of the request ---\n';
+  let tail = text.slice(-(inlineMax - note.length - 50));
+  const boundary = tail.indexOf('\n\n');
+  if (boundary > 0 && boundary < 3000) tail = tail.slice(boundary + 2);
+  return { prompt: note + tail, file, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+/** The tab's renderer process died during a turn (usually out of memory on a huge prompt). */
+export function createTabCrashedError(promptChars = 0) {
+  const size = promptChars ? ` with a ${Math.round(promptChars / 1000)}k-character prompt` : '';
+  const err = new Error(
+    `The Gemini tab crashed${size} (the browser renderer ran out of memory or was killed). ` +
+      'The tab is reloaded for the next request; very large prompts need more RAM.',
+  );
+  err.code = 'tab_crashed';
+  err.errorCode = 'tab_crashed';
+  err.statusCode = 503;
+  return err;
 }
 
 /** Google signed the account out of Gemini (cookies revoked, e.g. after use on another device). */
@@ -598,6 +642,16 @@ class GeminiTab {
     // A "Leave site?" (beforeunload) prompt would block Page.navigate while a reply is still streaming.
     this.pageCdp.on('Page.javascriptDialogOpening', () => {
       this.pageCdp?.send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
+    });
+    // A renderer that dies (e.g. out of memory on a huge prompt) leaves every CDP call hanging
+    // until its timeout; fail the turn at once instead. Navigating the tab revives it.
+    await this.pageCdp.send('Inspector.enable').catch(() => {});
+    this.pageCdp.on('Inspector.targetCrashed', () => {
+      this.log.warn('Gemini tab renderer crashed.');
+      const err = createTabCrashedError(this.activePromptChars);
+      this.failActive(err);
+      // Calls made before Send (new chat, model menu, paste) would otherwise hang until timeout.
+      this.pageCdp?.failPending(err);
     });
 
     await this.engine._applyIdentity(this);
@@ -1646,7 +1700,13 @@ class GeminiTab {
     // keeps rendering it, and checks such as "did Send take?" waited behind that work.
     const cdp = this.pageCdp;
     const promptChars = String(options.prompt || '').length;
+    const overflow = overflowPromptToFile(options.prompt, this.engine.config?.inlinePromptMax ?? 30000);
+    if (overflow) {
+      this.log.info(`Prompt of ${Math.round(promptChars / 1000)}k chars exceeds the chat box; sending it as an attached file.`);
+      options = { ...options, prompt: overflow.prompt, attachments: [...(options.attachments || []), overflow.file] };
+    }
     if (cdp) cdp.defaultTimeoutMs = scaledCdpTimeoutMs(promptChars);
+    this.activePromptChars = promptChars;
     try {
       return await this._runTurnInner(options);
     } catch (err) {
@@ -1654,6 +1714,7 @@ class GeminiTab {
       throw err;
     } finally {
       if (cdp) cdp.defaultTimeoutMs = undefined;
+      overflow?.cleanup();
     }
   }
 
