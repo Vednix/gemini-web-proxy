@@ -81,7 +81,7 @@ To expose the proxy to other LAN/VPN devices or AI routers with an auto-generate
 curl -fsSL https://raw.githubusercontent.com/Vednix/gemini-web-proxy/main/install.sh | sh
 ```
 
-This one command is all you need, on a desktop or a headless server. It asks what it needs: whether to install missing Chromium libraries and TigerVNC/noVNC (headless servers), who may use the proxy (this computer, or the LAN / AI routers with an API key), and whether to keep running after SSH logout. It downloads a browser only when none is installed, and if its port is taken by another program (for example a sibling `venice-web-proxy`) it moves to the next free port instead of stopping that program. On a headless server, open the SSH session with `-L 6080:127.0.0.1:6080` so you can sign in to Google from your own browser at `http://localhost:6080/vnc.html`.
+This one command is all you need, on a desktop or a headless server. It asks what it needs: whether to install missing Chromium libraries and TigerVNC/noVNC (headless servers), who may use the proxy (this computer, or the LAN / AI routers with an API key), and whether to keep running after SSH logout. It downloads a browser only when none is installed, and if its port is taken by another program (for example a sibling `venice-web-proxy`) it moves to the next free port instead of stopping that program. On a headless server the Google sign-in opens in your own browser through noVNC: choose "from any device on the network" to get a link with a one-time password (no SSH tunnel), or keep it local and connect with `ssh -L 6080:127.0.0.1:6080 ...`. Type `c` + Enter or press Ctrl+C to cancel a sign-in.
 
 <details>
 <summary>Unattended install (no questions, e.g. provisioning scripts)</summary>
@@ -221,6 +221,7 @@ Optional configuration can be stored in `<configDir>/env` (`%APPDATA%\gemini-web
 | `GEMINI_WEB_CHROME_PATH` | _(auto)_ | Explicit Chrome/Chromium/Edge binary path |
 | `GEMINI_WEB_HEADLESS` | `1` | Set `0` to launch Chromium visibly for debugging |
 | `GEMINI_WEB_STEALTH` | `1` | Hide automation signals (webdriver, `HeadlessChrome` UA, 800x600 screen); `0` turns it off |
+| `GEMINI_WEB_VNC_PUBLIC` | unset | `1`: noVNC sign-in reachable from the network (one-time password) without asking |
 | `GEMINI_WEB_TEMP_CHAT` | `1` | Set `0` to persist API turns in Gemini Web chat history |
 | `GEMINI_WEB_NO_SANDBOX` | `0` | Set `1` to add `--no-sandbox` on Linux (auto-enabled when running as root) |
 | `GEMINI_WEB_TIMEOUT_MS` | `300000` | Default per-turn generation timeout in milliseconds |

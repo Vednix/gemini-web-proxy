@@ -649,6 +649,11 @@ Options:
 }
 
 main().catch((err) => {
+  if (err?.code === 'signin_cancelled') {
+    console.log(`  ${err.message}`);
+    process.exitCode = BACK;
+    return;
+  }
   console.error(`Account command failed: ${err.message}`);
   process.exitCode = 1;
 });

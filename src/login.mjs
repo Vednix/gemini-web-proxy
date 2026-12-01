@@ -227,6 +227,10 @@ Options:
 }
 
 main().catch((err) => {
+  if (err?.code === 'signin_cancelled') {
+    console.log(err.message);
+    process.exit(3);
+  }
   console.error(`Login failed: ${err.message}`);
   process.exit(1);
 });

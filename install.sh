@@ -640,11 +640,16 @@ sign_in() {
   [ "$FORCE_VNC" = 1 ] && extra="$extra --vnc"
   [ "$FORCE_X11" = 1 ] && extra="$extra --x11"
   set -- "$INSTALL_DIR/src/login.mjs" $extra
+  # Ctrl+C cancels the sign-in (node cleans up Chrome/VNC) without killing this installer.
+  trap ':' INT
+  rc=0
   if [ "$TTY" = 1 ]; then
-    node "$@" </dev/tty
+    node "$@" </dev/tty || rc=$?
   else
-    node "$@"
+    node "$@" || rc=$?
   fi
+  trap - INT
+  return "$rc"
 }
 
 run_sync() {
@@ -965,10 +970,10 @@ if [ "$INSTALLED" = 1 ] && [ "$ACTION" != update ] && [ "$ARGC" = 0 ] && [ "$TTY
          # The running proxy keeps each account's browser profile open: pause it during sign-in.
          was_running=0
          if service_installed && service_running; then was_running=1; note "pausing the proxy while you sign in..."; pause_service >/dev/null 2>&1 || true; fi
-         set +e; node "$INSTALL_DIR/src/accounts.mjs" --menu-signin </dev/tty; code=$?; set -e
+         set +e; trap ':' INT; node "$INSTALL_DIR/src/accounts.mjs" --menu-signin </dev/tty; code=$?; trap - INT; set -e
          if [ "$code" = 0 ] || [ "$was_running" = 1 ]; then restart_checked; fi
          continue ;;
-      4) set +e; node "$INSTALL_DIR/src/accounts.mjs" --interactive </dev/tty; code=$?; set -e
+      4) set +e; trap ':' INT; node "$INSTALL_DIR/src/accounts.mjs" --interactive </dev/tty; code=$?; trap - INT; set -e
          if [ "$code" = 0 ]; then
            restart_checked
            if [ -f "$CONFIG_FILE" ]; then node "$INSTALL_DIR/src/sync.mjs" --config "$CONFIG_FILE" >/dev/null || true; fi

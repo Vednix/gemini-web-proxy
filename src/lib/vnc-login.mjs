@@ -1,6 +1,151 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import readline from 'node:readline';
+
+/** Thrown when the user cancels an interactive sign-in; callers treat it as "nothing changed". */
+export function createSignInCancelledError() {
+  const err = new Error('Sign-in cancelled; nothing was changed.');
+  err.code = 'signin_cancelled';
+  return err;
+}
+
+/**
+ * Wait until the sign-in browser is done. Enter (or closing Chrome) finishes and saves;
+ * "c" + Enter or Ctrl+C cancels. Chrome is closed either way. Resolves 'done' | 'cancelled'.
+ */
+export function waitForSignInBrowser(
+  chromeProc,
+  { input = process.stdin, output = process.stderr, platform = process.platform } = {},
+) {
+  return new Promise((resolve, reject) => {
+    let rl = null;
+    let settled = false;
+    const closeChrome = () => {
+      if (chromeProc.exitCode === null && chromeProc.signalCode === null) {
+        try {
+          chromeProc.kill('SIGTERM');
+        } catch {}
+      }
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      process.removeListener('SIGINT', onSigint);
+      if (rl) {
+        rl.close();
+        rl = null;
+      }
+      if (result === 'cancelled') closeChrome();
+      resolve(result);
+    };
+    const onSigint = () => {
+      output.write('\n');
+      finish('cancelled');
+    };
+    process.once('SIGINT', onSigint);
+    chromeProc.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      process.removeListener('SIGINT', onSigint);
+      if (rl) rl.close();
+      reject(err);
+    });
+    chromeProc.once('exit', () => finish('done'));
+    if (input?.isTTY) {
+      // Windows can only kill Chrome abruptly (cookies may not be flushed), so there the user
+      // closes the window to finish; elsewhere SIGTERM lets Chrome save its profile cleanly.
+      const enterFinishes = platform !== 'win32';
+      output.write(
+        enterFinishes
+          ? 'Press Enter when you are signed in, or type c + Enter (or Ctrl+C) to cancel.\n'
+          : 'Close the Chrome window when you are signed in, or type c + Enter (or Ctrl+C) to cancel.\n',
+      );
+      rl = readline.createInterface({ input, output });
+      rl.on('line', (line) => {
+        if (/^\s*(c|cancel|q|quit|0)\s*$/i.test(line)) {
+          finish('cancelled');
+          return;
+        }
+        if (!enterFinishes) {
+          output.write('Close the Chrome window to finish (or type c + Enter to cancel).\n');
+          return;
+        }
+        closeChrome();
+        setTimeout(() => finish('done'), 800);
+      });
+    }
+  });
+}
+
+/** Non-loopback IPv4 addresses of this machine, for the "open from another device" link. */
+export function lanAddresses(interfaces = os.networkInterfaces()) {
+  const out = [];
+  for (const list of Object.values(interfaces || {})) {
+    for (const a of list || []) {
+      if (a && (a.family === 'IPv4' || a.family === 4) && !a.internal) out.push(a.address);
+    }
+  }
+  return out;
+}
+
+/** First X display number from `start` with no socket or lock file (another sign-in may hold :99). */
+export function findFreeDisplay(start = 99, exists = existsSync) {
+  for (let n = start; n < start + 50; n++) {
+    if (!exists(`/tmp/.X11-unix/X${n}`) && !exists(`/tmp/.X${n}-lock`)) return `:${n}`;
+  }
+  return `:${start}`;
+}
+
+function canListen(port, host) {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.once('error', () => resolve(false));
+    srv.listen(port, host, () => srv.close(() => resolve(true)));
+  });
+}
+
+/** First port from `start` that `host` can bind, so two sign-ins never fight over 5999/6080. */
+export async function findFreePort(start, host = '127.0.0.1', probe = canListen) {
+  for (let p = start; p < start + 50; p++) {
+    if (await probe(p, host)) return p;
+  }
+  return start;
+}
+
+/** 8 characters: VNC password authentication only uses the first eight. */
+export function makeVncPassword() {
+  return randomBytes(9).toString('base64url').slice(0, 8);
+}
+
+/**
+ * Where the noVNC sign-in page may be opened from: 'local' (127.0.0.1, via an SSH tunnel) or
+ * 'network' (any device that reaches this machine, protected by a one-time password; the port
+ * only stays open during the sign-in). GEMINI_WEB_VNC_PUBLIC=1 picks 'network' without asking.
+ */
+export async function chooseVncExposure({
+  env = process.env,
+  force = null,
+  isTTY = Boolean(process.stdin.isTTY && process.stderr.isTTY),
+  askLine = defaultAskLine,
+} = {}) {
+  if (force === 'local' || force === 'network') return force;
+  if (/^(1|true|yes|on)$/i.test(String(env.GEMINI_WEB_VNC_PUBLIC || ''))) return 'network';
+  if (!isTTY) return 'local';
+  process.stderr.write(
+    [
+      '',
+      'Where will you open the sign-in screen (noVNC in your browser)?',
+      '  [1] On this computer only, through an SSH tunnel (ssh -L 6080:127.0.0.1:6080 ...)',
+      '  [2] From any device on the network, no tunnel (one-time password; closes after sign-in)',
+    ].join('\n') + '\n',
+  );
+  const ans = (await askLine('Choose [1/2] (default 1): ')).trim().toLowerCase();
+  return ans === '2' || ans === 'network' || ans === 'lan' ? 'network' : 'local';
+}
 
 export function isHeadlessLinuxEnvironment(env = process.env, platform = process.platform) {
   return platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY;
@@ -73,7 +218,7 @@ export async function chooseLinuxSignInTransport({
         `SSH X11 forwarding detected (DISPLAY=${env.DISPLAY || env.WAYLAND_DISPLAY}).`,
         'Choose how to display Chrome for Google Sign-In:',
         '  [1] X11 window directly on your computer (MobaXterm / ssh -X) [Recommended]',
-        '  [2] Built-in Xvnc + browser noVNC over SSH tunnel',
+        '  [2] Built-in Xvnc + noVNC in your browser (SSH tunnel or a network link)',
       ].join('\n') + '\n',
     );
     const ans = (await askLine('Select display method [1/2] (default 1): ')).trim().toLowerCase();
@@ -90,7 +235,7 @@ export async function chooseLinuxSignInTransport({
       '',
       'Headless Linux SSH session detected (no DISPLAY / WAYLAND_DISPLAY).',
       'Choose how to open Chrome for Google Sign-In:',
-      '  [1] Built-in Xvnc + browser noVNC via SSH tunnel (works with PuTTY, Windows Terminal, OpenSSH) [Recommended]',
+      '  [1] Built-in Xvnc + noVNC in your browser (SSH tunnel or a network link) [Recommended]',
       '  [2] Cancel and use SSH X11 forwarding instead (MobaXterm / `ssh -X`)',
     ].join('\n') + '\n',
   );
@@ -124,6 +269,22 @@ export function detectLinuxDisplayTools() {
   };
 }
 
+/** Instructions for the network mode: links per LAN address with the one-time password embedded. */
+export function buildNetworkVncHint({ noVncPort, password, addresses = lanAddresses() }) {
+  const hosts = addresses.length ? addresses : ['<this-server-ip>'];
+  return [
+    '',
+    '=== Sign-In Screen Ready (open from any device on the network) ===',
+    'Open one of these links in your browser:',
+    ...hosts.map((h) => `  http://${h}:${noVncPort}/vnc.html?autoconnect=true&password=${password}`),
+    `One-time password (already in the link): ${password}`,
+    `Only port ${noVncPort} is opened, and only until this sign-in ends. If a firewall blocks it, use the SSH tunnel mode instead.`,
+    'Complete Google Sign-In inside the Chrome window and wait until https://gemini.google.com/app loads.',
+    '========================================',
+    '',
+  ].join('\n');
+}
+
 export function buildSshTunnelHint({ vncPort = 5999, noVncPort = null } = {}) {
   const forwards = [`-L ${vncPort}:127.0.0.1:${vncPort}`];
   if (noVncPort) forwards.push(`-L ${noVncPort}:127.0.0.1:${noVncPort}`);
@@ -146,8 +307,7 @@ export function buildSshTunnelHint({ vncPort = 5999, noVncPort = null } = {}) {
     lines.push('', `Then connect any VNC viewer to: localhost:${vncPort}`);
   }
   lines.push(
-    'Complete Google Sign-In inside the Chrome window, wait until https://gemini.google.com/app loads,',
-    'then close the Chrome window (or press ENTER here) to save cookies and switch to headless mode.',
+    'Complete Google Sign-In inside the Chrome window and wait until https://gemini.google.com/app loads.',
     '========================================',
     '',
   );
@@ -171,47 +331,58 @@ export async function runHeadlessVncSignIn({
   vncPort = 5999,
   noVncPort = 6080,
   display = ':99',
+  exposure = 'local',
 }) {
   const tools = detectLinuxDisplayTools();
   const children = [];
+  const network = exposure === 'network';
+  let secretDir = null;
+  // Another sign-in (or a leftover one) may already hold :99, 5999 or 6080: take the next free ones,
+  // otherwise this Chrome would open inside someone else's VNC screen.
+  display = findFreeDisplay(Number(String(display).replace(/^:/, '')) || 99);
+  vncPort = await findFreePort(vncPort, '127.0.0.1');
+  noVncPort = await findFreePort(noVncPort, network ? '0.0.0.0' : '127.0.0.1');
 
   const cleanupChildren = () => {
     for (const child of children.reverse()) {
-      if (child && child.exitCode === null) {
+      if (child && child.exitCode === null && child.signalCode === null) {
         try {
           child.kill('SIGTERM');
         } catch {}
       }
     }
+    if (secretDir) rmSync(secretDir, { recursive: true, force: true });
   };
 
   try {
+    // The raw VNC port always stays on 127.0.0.1; in network mode only the noVNC web port is
+    // exposed, and the VNC session then requires a one-time password.
+    const password = network ? makeVncPassword() : null;
+    if (network && !(tools.websockify && tools.noVncWeb)) {
+      throw new Error('Network sign-in needs noVNC + websockify (sudo apt-get install -y novnc python3-websockify).');
+    }
+
     if (tools.xtigervnc || tools.xvnc) {
       const bin = tools.xtigervnc ? 'Xtigervnc' : 'Xvnc';
+      const security = ['-SecurityTypes', 'None'];
+      if (network) {
+        const hashed = spawnSync('vncpasswd', ['-f'], { input: `${password}\n` });
+        if (hashed.status !== 0 || !hashed.stdout?.length) {
+          throw new Error('Could not create the one-time VNC password (vncpasswd missing?). Use the SSH tunnel mode instead.');
+        }
+        secretDir = mkdtempSync(path.join(os.tmpdir(), 'gwp-vnc-'));
+        const passwordFile = path.join(secretDir, 'passwd');
+        writeFileSync(passwordFile, hashed.stdout, { mode: 0o600 });
+        security.splice(0, security.length, '-SecurityTypes', 'VncAuth', '-PasswordFile', passwordFile);
+      }
       const vncProc = spawn(
         bin,
-        [
-          display,
-          '-geometry',
-          '1280x860',
-          '-depth',
-          '24',
-          '-localhost',
-          'yes',
-          '-SecurityTypes',
-          'None',
-          '-rfbport',
-          String(vncPort),
-        ],
+        [display, '-geometry', '1280x860', '-depth', '24', '-localhost', 'yes', ...security, '-rfbport', String(vncPort)],
         { stdio: 'ignore' },
       );
       children.push(vncProc);
     } else if (tools.xvfb && tools.x11vnc) {
-      const xvfbProc = spawn(
-        'Xvfb',
-        [display, '-screen', '0', '1280x860x24', '-nolisten', 'tcp'],
-        { stdio: 'ignore' },
-      );
+      const xvfbProc = spawn('Xvfb', [display, '-screen', '0', '1280x860x24', '-nolisten', 'tcp'], { stdio: 'ignore' });
       children.push(xvfbProc);
       await waitForXSocket(display, 6000);
       const x11Proc = spawn(
@@ -220,7 +391,7 @@ export async function runHeadlessVncSignIn({
           '-display',
           display,
           '-localhost',
-          '-nopw',
+          ...(network ? ['-passwd', password] : ['-nopw']),
           '-forever',
           '-shared',
           '-rfbport',
@@ -244,54 +415,22 @@ export async function runHeadlessVncSignIn({
 
     let activeNoVnc = null;
     if (tools.websockify && tools.noVncWeb) {
-      const wsProc = spawn(
-        'websockify',
-        ['--web=/usr/share/novnc', `127.0.0.1:${noVncPort}`, `127.0.0.1:${vncPort}`],
-        { stdio: 'ignore' },
-      );
+      const listen = `${network ? '0.0.0.0' : '127.0.0.1'}:${noVncPort}`;
+      const wsProc = spawn('websockify', ['--web=/usr/share/novnc', listen, `127.0.0.1:${vncPort}`], { stdio: 'ignore' });
       children.push(wsProc);
       activeNoVnc = noVncPort;
     }
 
-    process.stderr.write(buildSshTunnelHint({ vncPort, noVncPort: activeNoVnc }));
-
-    const chromeProc = spawn(
-      chromeExe,
-      ['--window-size=1280,860', '--window-position=0,0', ...chromeArgs],
-      {
-        env: { ...process.env, DISPLAY: display },
-        stdio: 'ignore',
-      },
+    process.stderr.write(
+      network ? buildNetworkVncHint({ noVncPort, password }) : buildSshTunnelHint({ vncPort, noVncPort: activeNoVnc }),
     );
 
-    await new Promise((resolve, reject) => {
-      let rl = null;
-      const done = () => {
-        if (rl) {
-          rl.close();
-          rl = null;
-        }
-        resolve();
-      };
-
-      chromeProc.once('error', (err) => {
-        if (rl) rl.close();
-        reject(err);
-      });
-      chromeProc.once('exit', done);
-
-      if (process.stdin.isTTY) {
-        rl = readline.createInterface({ input: process.stdin, output: process.stderr });
-        rl.once('line', () => {
-          if (chromeProc.exitCode === null) {
-            try {
-              chromeProc.kill('SIGTERM');
-            } catch {}
-          }
-          setTimeout(done, 800);
-        });
-      }
+    const chromeProc = spawn(chromeExe, ['--window-size=1280,860', '--window-position=0,0', ...chromeArgs], {
+      env: { ...process.env, DISPLAY: display },
+      stdio: 'ignore',
     });
+
+    return await waitForSignInBrowser(chromeProc);
   } finally {
     cleanupChildren();
   }

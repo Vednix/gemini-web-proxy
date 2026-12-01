@@ -6,7 +6,13 @@ import { ensurePrivateDir, writeSecretJson } from './env.mjs';
 import { fetchAccountStatus } from './http.mjs';
 import { parseAccountModels } from './models.mjs';
 import { findInstalledPortableChrome, installPortableChrome } from './portable-chrome.mjs';
-import { chooseLinuxSignInTransport, runHeadlessVncSignIn } from './vnc-login.mjs';
+import {
+  chooseLinuxSignInTransport,
+  chooseVncExposure,
+  createSignInCancelledError,
+  runHeadlessVncSignIn,
+  waitForSignInBrowser,
+} from './vnc-login.mjs';
 
 export const DBSC_DISABLED_FEATURES = 'DeviceBoundSessions,BoundSessionCredentials,EnableBoundSessionCredentials';
 
@@ -287,15 +293,18 @@ export async function interactiveSignIn(config, options = {}) {
     forceX11: Boolean(options.x11),
   });
 
+  let outcome = 'done';
   if (transport === 'vnc') {
+    const exposure = await chooseVncExposure({ force: options.vncExposure || null });
     process.stderr.write(
       `\nHeadless Linux / VNC sign-in selected (${guiMode}). Profile directory: ${config.profileDir}\n`,
     );
-    await runHeadlessVncSignIn({
+    outcome = await runHeadlessVncSignIn({
       chromeExe,
       chromeArgs,
       vncPort: Number(options.vncPort) || 5999,
       noVncPort: Number(options.noVncPort) || 6080,
+      exposure,
     });
   } else {
     const modeLabel =
@@ -311,7 +320,7 @@ export async function interactiveSignIn(config, options = {}) {
         `Profile directory: ${config.profileDir}`,
         '1. Sign into your Google account in the browser window.',
         '2. Wait until https://gemini.google.com/app finishes loading.',
-        '3. Close the Chrome window when done so cookies and models can be saved.',
+        '3. Close the Chrome window (or press Enter here) so cookies and models can be saved.',
         '',
       ].join('\n'),
     );
@@ -323,10 +332,11 @@ export async function interactiveSignIn(config, options = {}) {
       windowsHide: false,
     });
 
-    await new Promise((resolve, reject) => {
-      proc.once('error', reject);
-      proc.once('exit', () => resolve());
-    });
+    outcome = await waitForSignInBrowser(proc);
+  }
+
+  if (outcome === 'cancelled') {
+    throw createSignInCancelledError();
   }
 
   // Give Chrome a moment to finish flushing sqlite cookie stores

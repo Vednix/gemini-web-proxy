@@ -62,6 +62,7 @@ node scripts/check-system-prompt.mjs --runs 3
 | `GEMINI_WEB_CHROME_PATH` | _(auto)_ | Custom Chromium/Chrome binary path |
 | `GEMINI_WEB_HEADLESS` | `1` | Set `0` to launch Chrome visibly during proxy turns |
 | `GEMINI_WEB_STEALTH` | `1` | Hide automation signals from Gemini: `navigator.webdriver` off, no `HeadlessChrome` in the User-Agent (real client hints kept), 1920x1080 screen in headless. `0` turns it off |
+| `GEMINI_WEB_VNC_PUBLIC` | unset | `1` opens the headless noVNC sign-in to the whole network (one-time password in the link, closes after sign-in) without asking; otherwise the sign-in asks, and without a terminal it stays on 127.0.0.1 |
 | `GEMINI_WEB_TEMP_CHAT` | `1` | Set `0` to keep chats in Gemini Web sidebar history |
 | `GEMINI_WEB_NO_SANDBOX` | `0` | Set `1` to force `--no-sandbox` on Linux |
 | `GEMINI_WEB_TIMEOUT_MS` | `300000` | Per-turn timeout in ms |
