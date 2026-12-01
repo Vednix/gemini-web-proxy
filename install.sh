@@ -532,34 +532,74 @@ stop_port_owner() {
   esac
 }
 
+# True when the pid is an older Gemini Web Proxy (safe to stop). Anything else belongs to
+# another program, e.g. a sibling venice-web-proxy service, and must never be stopped by default.
+is_own_pid() {
+  args=$(ps -o args= -p "$1" 2>/dev/null || true)
+  case "$args" in
+    *gemini-web-proxy*|*"$INSTALL_DIR"*) return 0 ;;
+  esac
+  return 1
+}
+
+next_free_port() {
+  p=$(( $1 + 1 )); n=0
+  while port_busy "$p" && [ "$n" -lt 50 ]; do p=$((p + 1)); n=$((n + 1)); done
+  printf '%s\n' "$p"
+}
+
 free_port() {
   while port_busy "$PORT"; do
     pids=$(port_pids "$PORT" | tr '\n' ' ')
+    own=1
+    [ -n "$pids" ] || own=0
+    for pid in $pids; do is_own_pid "$pid" || own=0; done
     say ""
     warn "port $PORT is already in use"
     for pid in $pids; do
       what=$(ps -o user=,args= -p "$pid" 2>/dev/null | cut -c1-140)
       say "    pid $pid: ${what:-unknown}"
     done
+    next=$(next_free_port "$PORT")
     if [ "$TTY" = 0 ]; then
-      for pid in $pids; do stop_port_owner "$pid" || true; done
-      wait_port_free && { ok "port $PORT freed"; return 0; }
-      die "port $PORT is busy; pass another port with --port"
-    fi
-    opt 1 "Stop the existing process on port $PORT" "(recommended)"
-    opt 2 "Pick another port for Gemini Web Proxy"
-    opt 3 "Leave it and continue"
-    ask "Choose [1]: " 1
-    case "$REPLY" in
-      1)
-        for pid in $pids; do stop_port_owner "$pid" || warn "could not stop pid $pid"; done
+      if [ "$own" = 1 ]; then
+        for pid in $pids; do stop_port_owner "$pid" || true; done
         wait_port_free && { ok "port $PORT freed"; return 0; }
-        warn "port $PORT is still busy" ;;
-      2)
-        ask "New port [$((PORT + 1))]: " "$((PORT + 1))"
-        if valid_port "$REPLY"; then PORT=$REPLY; write_settings "$HOST" "$PORT" "$KEY"; else warn "invalid port: $REPLY"; fi ;;
-      3) return 0 ;;
-    esac
+        die "port $PORT is busy; pass another port with --port"
+      fi
+      warn "port $PORT belongs to another program; Gemini Web Proxy will use port $next"
+      PORT=$next; write_settings "$HOST" "$PORT" "$KEY"
+      continue
+    fi
+    if [ "$own" = 1 ]; then
+      opt 1 "Stop the old Gemini Web Proxy on port $PORT" "(recommended)"
+      opt 2 "Pick another port for Gemini Web Proxy"
+      opt 3 "Leave it and continue"
+      ask "Choose [1]: " 1
+      case "$REPLY" in
+        1)
+          for pid in $pids; do stop_port_owner "$pid" || warn "could not stop pid $pid"; done
+          wait_port_free && { ok "port $PORT freed"; return 0; }
+          warn "port $PORT is still busy" ;;
+        2)
+          ask "New port [$next]: " "$next"
+          if valid_port "$REPLY"; then PORT=$REPLY; write_settings "$HOST" "$PORT" "$KEY"; else warn "invalid port: $REPLY"; fi ;;
+        3) return 0 ;;
+      esac
+    else
+      opt 1 "Use port $next for Gemini Web Proxy" "(recommended: port $PORT belongs to another program)"
+      opt 2 "Stop that other program and take port $PORT"
+      opt 3 "Leave it and continue"
+      ask "Choose [1]: " 1
+      case "$REPLY" in
+        2)
+          for pid in $pids; do stop_port_owner "$pid" || warn "could not stop pid $pid"; done
+          wait_port_free && { ok "port $PORT freed"; return 0; }
+          warn "port $PORT is still busy" ;;
+        3) return 0 ;;
+        *) PORT=$next; write_settings "$HOST" "$PORT" "$KEY"; ok "Gemini Web Proxy will use port $PORT" ;;
+      esac
+    fi
   done
 }
 

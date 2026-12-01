@@ -81,11 +81,19 @@ To expose the proxy to other LAN/VPN devices or AI routers with an auto-generate
 curl -fsSL https://raw.githubusercontent.com/Vednix/gemini-web-proxy/main/install.sh | sh
 ```
 
-Or on a headless Debian/Ubuntu server with Chromium runtime libs, TigerVNC, `noVNC`, and background `systemd --user` + `linger` (stays running after SSH logout) for LAN/AI routers:
+This one command is all you need, on a desktop or a headless server. It asks what it needs: whether to install missing Chromium libraries and TigerVNC/noVNC (headless servers), who may use the proxy (this computer, or the LAN / AI routers with an API key), and whether to keep running after SSH logout. It downloads a browser only when none is installed, and if its port is taken by another program (for example a sibling `venice-web-proxy`) it moves to the next free port instead of stopping that program. On a headless server, open the SSH session with `-L 6080:127.0.0.1:6080` so you can sign in to Google from your own browser at `http://localhost:6080/vnc.html`.
+
+<details>
+<summary>Unattended install (no questions, e.g. provisioning scripts)</summary>
+
+Pass the answers as options instead:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Vednix/gemini-web-proxy/main/install.sh | sh -s -- --install-deps --portable-chrome --public --linger
+curl -fsSL https://raw.githubusercontent.com/Vednix/gemini-web-proxy/main/install.sh | sh -s -- -y --install-deps --public --linger
 ```
+
+Without a terminal, the Google sign-in is skipped; finish it later with `gemini-web-proxy` (option 3). See `install.sh --help` for every option.
+</details>
 
 Reopen the interactive menu anytime by running:
 
