@@ -1039,6 +1039,7 @@ class GeminiTab {
    */
   async _selectAspectRatio(ratio) {
     const want = String(ratio).trim();
+    this.aspectFailure = null;
     // The chip's aria-label names the active ratio: "Aspect ratio, 1:1" for images,
     // "Aspect ratio, Landscape (16:9)" for video. Before a pick it reads "Aspect ratio".
     const chipShows = async () =>
@@ -1070,6 +1071,7 @@ class GeminiTab {
       return { left: r.left, top: r.top, width: r.width, height: r.height };
     })()`);
     if (!chipRect) {
+      this.aspectFailure = 'ratio button not found';
       this.log.debug(`Aspect ratio ${want}: chip not found`);
       return false;
     }
@@ -1114,6 +1116,7 @@ class GeminiTab {
       await sleep(150);
     }
     if (!option?.rect) {
+      this.aspectFailure = option?.missing ? 'ratio missing from the menu' : 'ratio menu did not open';
       this.log.debug(`Aspect ratio ${want}: option not found (${option?.missing ? 'menu open, no match' : 'no menu items'})`);
       await this._dismissOverlays();
       return false;
@@ -1131,6 +1134,7 @@ class GeminiTab {
       confirmed = await chipShows();
       if (!confirmed) await sleep(200);
     }
+    if (!confirmed) this.aspectFailure = 'pick not confirmed';
     this.log.debug(`Aspect ratio ${want}: ${confirmed ? 'selected' : 'not confirmed'}`);
     return confirmed;
   }
@@ -1217,9 +1221,18 @@ class GeminiTab {
     }
 
     if (aspectRatio) {
-      const applied = await this._selectAspectRatio(aspectRatio);
+      let applied = await this._selectAspectRatio(aspectRatio);
       if (!applied) {
-        this.log.warn(`Gemini aspect-ratio control did not accept "${aspectRatio}"; Gemini will choose the ratio.`);
+        // Intermittent on slow machines (menu animation, swallowed click): one clean retry.
+        const firstFailure = this.aspectFailure;
+        await this._dismissOverlays();
+        await new Promise((r) => setTimeout(r, 300));
+        applied = await this._selectAspectRatio(aspectRatio);
+        if (!applied) {
+          this.log.warn(
+            `Gemini aspect-ratio control did not accept "${aspectRatio}" (${firstFailure || 'unknown'}, then ${this.aspectFailure || 'unknown'}); Gemini will choose the ratio.`,
+          );
+        }
       }
     }
   }
