@@ -76,6 +76,7 @@ write one selector or one interaction that serves every variant (see the princip
   open the new thinking submenu; `Input.dispatchMouseEvent` (`mouseMoved`) did.
 - **Decorative animations burn CPU without a GPU.** Infinite CSS animations are paused by
   `PAUSE_INFINITE_ANIMATIONS_SCRIPT`; finite ones (menus) must keep running.
+- **The chat box keeps at most 32,000 characters** (both UIs, measured 2026-12-01) and silently drops the rest. Longer prompts go as an attached `full-request.txt` with the tool definitions, format reminder and end of the prompt repeated inline (`overflowPromptToFile`, `GEMINI_WEB_INLINE_PROMPT_MAX`). Re-measure after a UI change: paste N characters into an idle editor and read back its length.
 - **Large prompts are slow to paste.** CDP timeouts scale with the prompt size in
   `_insertPromptAndSend`.
 
