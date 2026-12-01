@@ -73,6 +73,24 @@ export function createSignedOutError(accountId = 'default') {
 }
 
 /**
+ * The requested model is not in this account's Gemini mode menu: the saved model catalog is out
+ * of date (Google renamed or replaced a model) or the account's plan does not include it.
+ */
+export function createModelNotInMenuError(model, accountId = 'default', available = []) {
+  const list = available.length ? ` Gemini currently offers: ${available.join(', ')}.` : '';
+  const err = new Error(
+    `${model?.name || model?.id || 'The requested model'} is not in the Gemini model menu of account "${accountId}".${list} ` +
+      'The saved model list may be out of date: refresh it (menu 4 -> 3, or GET /v1/models?refresh=1) and pick a listed model.',
+  );
+  err.code = 'model_not_in_menu';
+  err.errorCode = 'model_not_in_menu';
+  err.errorType = 'invalid_request_error';
+  err.statusCode = 400;
+  err.availableModels = available;
+  return err;
+}
+
+/**
  * Gemini's start page runs 9 infinite CSS animations (gradient strip, morphing background blobs)
  * at 60 fps. Without a GPU (servers, VMs) every frame is rasterised in software: one full CPU core
  * per idle tab, measured 2026-12-01 on the Debian VM. Infinite animations are purely decorative,
@@ -592,12 +610,16 @@ class GeminiTab {
     this.pageCdp?.close();
   }
 
-  async _eval(expression, awaitPromise = true) {
-    const res = await this.pageCdp.send('Runtime.evaluate', {
-      expression,
-      awaitPromise,
-      returnByValue: true,
-    });
+  async _eval(expression, awaitPromise = true, timeoutMs = 20000) {
+    const res = await this.pageCdp.send(
+      'Runtime.evaluate',
+      {
+        expression,
+        awaitPromise,
+        returnByValue: true,
+      },
+      timeoutMs,
+    );
     if (res?.exceptionDetails) {
       const text = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Runtime error';
       throw new Error(`Browser evaluate failed: ${text}`);
@@ -796,6 +818,26 @@ class GeminiTab {
     }
   }
 
+  /**
+   * Evaluate an expression returning { checked, rect } until the rect is identical on two reads
+   * in a row. Gemini's menus slide in; on machines without a GPU the animation is slow enough
+   * that clicking the first rect hits the wrong item (seen live on a Debian VM: "Could not switch
+   * Gemini Web to Gemini 4 Hydrogen" every time while the menu itself listed the option).
+   */
+  async _readSettled(expression, timeoutMs = 2500) {
+    let prevKey = '';
+    let state = null;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      state = await this._eval(expression);
+      const key = state?.rect ? JSON.stringify(state.rect) : '';
+      if (key && key === prevKey) return state;
+      prevKey = key;
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    return state;
+  }
+
   async _selectModelAndThinking(model) {
     if (!model) return true;
     const isAuto = model.modelNumber === 6 || /auto/i.test(model.family || '');
@@ -830,7 +872,7 @@ class GeminiTab {
     }
 
     const optionSel = `gem-menu-item[data-test-id="bard-mode-option-${model.modelId}"]`;
-    const modelState = await this._eval(`((sel) => {
+    const modelState = await this._readSettled(`((sel) => {
       const el = document.querySelector(sel);
       if (!el) return null;
       const r = el.getBoundingClientRect();
@@ -839,6 +881,17 @@ class GeminiTab {
         rect: r.width > 0 && r.height > 0 ? { left: r.left, top: r.top, width: r.width, height: r.height } : null,
       };
     })(${JSON.stringify(optionSel)})`);
+
+    if (!modelState) {
+      // The menu opened but has no entry for this model id: say so instead of "could not switch".
+      const available = await this._eval(
+        `[...document.querySelectorAll('gem-menu-item[data-test-id^="bard-mode-option-"]')].map((el) => (el.innerText || '').replace(/check_small/g, '').replace(/\\s+/g, ' ').trim()).filter(Boolean)`,
+      ).catch(() => []);
+      if (Array.isArray(available) && available.length > 0) {
+        await this._dismissOverlays().catch(() => {});
+        throw createModelNotInMenuError(model, this.engine.config?.accountId, available);
+      }
+    }
 
     let modelPicked = Boolean(modelState?.checked);
     if (modelState?.rect && !modelState.checked) {
@@ -870,7 +923,7 @@ class GeminiTab {
         await new Promise((r) => setTimeout(r, 300));
 
         const thinkingIndex = thinkingLabel === 'low' ? 0 : thinkingLabel === 'medium' ? 1 : 2;
-        const tState = await this._eval(`((label, idx) => {
+        const tState = await this._readSettled(`((label, idx) => {
           const items = [...document.querySelectorAll('gem-menu-item[role="menuitemradio"]:not([data-test-id^="bard-mode-option-"])')]
             .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
           const target = items.find((el) => (el.innerText || '').trim().toLowerCase().startsWith(label)) || items[idx];
@@ -1125,6 +1178,14 @@ class GeminiTab {
       '@\u200B$1',
     );
     let pasted = false;
+    // Agent prompts (Codex, OpenCode) run to hundreds of KB; on a machine without a GPU the editor
+    // needs far longer than the default 20 s CDP timeout to take them ("CDP call timed out
+    // (20000ms): Input.insertText", seen live on a VM), so the timeout grows with the size.
+    const sizeTimeoutMs = Math.min(240000, 20000 + Math.ceil(text.length / 10000) * 3000);
+    const editorHasPrompt = () =>
+      this._eval(
+        `(() => { const e = document.querySelector('.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"]'); return (e?.innerText || '').trim().length; })()`,
+      ).then((n) => Number(n) >= Math.min(200, text.length), () => false);
     if (text.length > 4000) {
       pasted = await this._eval(`((val) => {
         const editor = document.querySelector('.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"]');
@@ -1142,13 +1203,17 @@ class GeminiTab {
           } catch {}
         }
         return (editor.innerText || '').trim().length >= Math.min(200, val.length);
-      })(${JSON.stringify(text)})`).catch(() => false);
+      })(${JSON.stringify(text)})`, true, sizeTimeoutMs).catch(async () => {
+        // A timed-out paste may still have landed: never type the prompt a second time.
+        await new Promise((r) => setTimeout(r, 1500));
+        return editorHasPrompt();
+      });
     }
     if (!pasted) {
       // Chunk Input.insertText for medium/fallback prompts so DevTools never drops frames
       const chunkSize = 8000;
       for (let i = 0; i < text.length; i += chunkSize) {
-        await this.pageCdp.send('Input.insertText', { text: text.slice(i, i + chunkSize) });
+        await this.pageCdp.send('Input.insertText', { text: text.slice(i, i + chunkSize) }, sizeTimeoutMs);
       }
     }
 

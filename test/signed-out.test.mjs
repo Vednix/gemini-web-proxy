@@ -96,3 +96,13 @@ test('the signed-out error is a clear 401 with a fix', () => {
   assert.match(err.message, /isabelly/);
   assert.match(err.message, /pick 3/);
 });
+
+test('a model missing from the Gemini menu gets a clear 400 listing what the menu offers', async () => {
+  const { createModelNotInMenuError } = await import('../src/lib/browser-engine.mjs');
+  const err = createModelNotInMenuError({ id: 'gemini-4-carbon', name: '4 Carbon' }, 'default', ['Auto', '4 Hydrogen', '4 Neon']);
+  assert.equal(err.statusCode, 400);
+  assert.equal(err.code, 'model_not_in_menu');
+  assert.match(err.message, /4 Carbon is not in the Gemini model menu of account "default"/);
+  assert.match(err.message, /offers: Auto, 4 Hydrogen, 4 Neon/);
+  assert.match(err.message, /refresh=1/);
+});
