@@ -1064,12 +1064,14 @@ class GeminiTab {
       return /^(aspect ratio|propor)/i.test(aria) || (!aria && /aspect.?ratio|propor/i.test(el.innerText || ''));
     }))()`;
     await this._waitFor(CHIP_FIND, 2000);
-    const chipRect = await this._eval(`(() => {
+    // The chip slides in with the tool: click it only once its position has settled.
+    const chipState = await this._readSettled(`(() => {
       const b = ${CHIP_FIND};
       if (!b) return null;
       const r = b.getBoundingClientRect();
-      return { left: r.left, top: r.top, width: r.width, height: r.height };
-    })()`);
+      return { rect: { left: r.left, top: r.top, width: r.width, height: r.height } };
+    })()`, 2000);
+    const chipRect = chipState?.rect || null;
     if (!chipRect) {
       this.aspectFailure = 'ratio button not found';
       this.log.debug(`Aspect ratio ${want}: chip not found`);
@@ -1103,15 +1105,18 @@ class GeminiTab {
           rect: { left: r.left, top: r.top, width: r.width, height: r.height },
         };
       })(${JSON.stringify(want)})`);
-    // The menu slides in; clicking before it settles lands on the wrong spot, so wait until the
-    // option's rect is identical on two consecutive reads.
+    // The menu slides in; clicking before it settles lands on the wrong spot. Wait until the
+    // option's rect is identical on three consecutive reads: on a GPU-less VM two equal frames
+    // occurred mid-animation and the click picked the neighbouring ratio (1:1 -> 9:16).
     let option = null;
     let prevKey = '';
-    const deadline = Date.now() + 2500;
+    let sameReads = 0;
+    const deadline = Date.now() + 3000;
     while (Date.now() < deadline) {
       option = await findOption();
       const key = option?.rect ? JSON.stringify(option.rect) : '';
-      if (key && key === prevKey) break;
+      sameReads = key && key === prevKey ? sameReads + 1 : 0;
+      if (sameReads >= 2) break;
       prevKey = key;
       await sleep(150);
     }
@@ -1221,18 +1226,20 @@ class GeminiTab {
     }
 
     if (aspectRatio) {
-      let applied = await this._selectAspectRatio(aspectRatio);
-      if (!applied) {
-        // Intermittent on slow machines (menu animation, swallowed click): one clean retry.
-        const firstFailure = this.aspectFailure;
-        await this._dismissOverlays();
-        await new Promise((r) => setTimeout(r, 300));
-        applied = await this._selectAspectRatio(aspectRatio);
-        if (!applied) {
-          this.log.warn(
-            `Gemini aspect-ratio control did not accept "${aspectRatio}" (${firstFailure || 'unknown'}, then ${this.aspectFailure || 'unknown'}); Gemini will choose the ratio.`,
-          );
+      // Intermittent on slow machines (menu animation, swallowed click, neighbour picked): up to
+      // three clean attempts; a wrong ratio left on the chip is corrected by the next attempt.
+      const failures = [];
+      let applied = false;
+      for (let attempt = 0; attempt < 3 && !applied; attempt++) {
+        if (attempt > 0) {
+          await this._dismissOverlays();
+          await new Promise((r) => setTimeout(r, 300));
         }
+        applied = await this._selectAspectRatio(aspectRatio);
+        if (!applied) failures.push(this.aspectFailure || 'unknown');
+      }
+      if (!applied) {
+        this.log.warn(`Gemini aspect-ratio control did not accept "${aspectRatio}" (${failures.join(', then ')}); Gemini will choose the ratio.`);
       }
     }
   }
