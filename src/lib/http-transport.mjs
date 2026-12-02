@@ -9,7 +9,9 @@
  * CycleTLS (Chrome's TLS fingerprint) when GEMINI_WEB_HTTP_CLIENT=cycletls.
  */
 import crypto from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import https from 'node:https';
+import path from 'node:path';
 import { computeTextDelta, decodeGraphqlFrame, WebChannelStreamParser } from './proto.mjs';
 
 export const GEMINI_ORIGIN = 'https://gemini.google.com';
@@ -353,9 +355,17 @@ export async function runHttpTurn({
     let failure = null;
     const seen = new Set();
     let pollAbort = null;
+    // What the stream showed, for a turn that never answers (logged; raw frames with GEMINI_WEB_STALL_DUMP).
+    const stats = { polls: 0, frames: 0, decoded: 0, phases: [], lastFrameAt: null, noops: 0 };
+    const dumpDir = process.env.GEMINI_WEB_STALL_DUMP || '';
+    const raw = dumpDir ? [] : null;
 
     const onItems = (items) => {
       for (const item of items) {
+        stats.frames += 1;
+        stats.lastFrameAt = Date.now();
+        if (item.payload === 'noop' || (Array.isArray(item.payload) && item.payload[0] === 'noop')) stats.noops += 1;
+        if (raw && raw.length < 500) raw.push({ t: Date.now(), seq: item.seq, payload: item.payload });
         const seq = Number(item.seq);
         if (Number.isFinite(seq)) {
           if (seen.has(seq)) continue;
@@ -373,6 +383,8 @@ export async function runHttpTurn({
         }
         const f = decodeGraphqlFrame(item.payload);
         if (!f) continue;
+        stats.decoded += 1;
+        if (f.phase && stats.phases[stats.phases.length - 1] !== f.phase) stats.phases.push(f.phase);
         if (f.cid) state.cid = f.cid;
         if (f.rid) state.rid = f.rid;
         if (f.rcid) state.rcid = f.rcid;
@@ -411,6 +423,7 @@ export async function runHttpTurn({
     const back = (async () => {
       while (!finished && !failure && !turnAbort.signal.aborted) {
         const parser = new WebChannelStreamParser();
+        stats.polls += 1;
         pollAbort = new AbortController();
         const pollSignal = AbortSignal.any([pollAbort.signal, turnAbort.signal]);
         const url = `${GRAPHQL_STREAM_URL}?VER=8&gsessionid=${gsessionid}&RID=rpc&SID=${sid}&AID=${lastSeq}&CI=${buffered ? 1 : 0}&TYPE=xmlhttp&zx=${zx()}&t=1`;
@@ -440,6 +453,17 @@ export async function runHttpTurn({
         if (finished || failure) return done();
         if (!firstContentAt && now - sentAt > firstContentTimeoutMs) {
           failure = Object.assign(httpError(`${model?.name || model?.id || 'The model'} did not start answering within ${Math.round(firstContentTimeoutMs / 1000)}s.`, { statusCode: 503, code: 'gemini_no_response' }), { waitedMs: firstContentTimeoutMs });
+          log?.warn?.(
+            `No reply content over HTTP after ${Math.round(firstContentTimeoutMs / 1000)}s: ${stats.polls} polls, ${stats.frames} frames ` +
+              `(${stats.noops} keep-alives), ${stats.decoded} turn frames, phases ${stats.phases.join('>') || 'none'}, ` +
+              `last frame ${stats.lastFrameAt ? Math.round((now - stats.lastFrameAt) / 1000) + 's ago' : 'never'}, conversation ${state.cid || '-'}.`,
+          );
+          if (raw) {
+            try {
+              mkdirSync(dumpDir, { recursive: true });
+              writeFileSync(path.join(dumpDir, `http-stall-${Date.now()}.json`), JSON.stringify({ model: model?.id, stats, frames: raw }));
+            } catch {}
+          }
           return done();
         }
         if (lastOutputAt && state.text && now - lastOutputAt > outputIdleMs) {
