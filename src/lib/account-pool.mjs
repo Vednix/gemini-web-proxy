@@ -179,7 +179,7 @@ export class AccountPool {
             // bootstrap tokens", quota frozen at its last value): use and save the live ones.
             const live = await engine.liveSession?.().catch(() => null);
             if (live?.cookies?.length) {
-              session = { ...session, cookies: live.cookies, updatedAt: live.updatedAt };
+              session = { ...session, cookies: live.cookies, updatedAt: live.updatedAt, cookiesRotatedAt: live.updatedAt, cookiesSource: 'browser' };
               writeSecretJson(acctConfig.sessionFile, session);
             } else if (acctConfig.transport === 'http' && !engine.started) {
               // No browser running (HTTP transport): renew the saved cookies over HTTP first.

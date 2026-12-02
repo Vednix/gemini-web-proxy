@@ -480,16 +480,20 @@ export class BrowserEngine {
     this.port = devTools.port;
     this.browserCdp = await CdpClient.connect(devTools.wsUrl, 10000);
 
-    // If profile lacks auth cookies (e.g., freshly imported session.json), hydrate them before navigating
+    // One cookie jar per account. If the profile lacks auth cookies (freshly imported
+    // session.json), or the HTTP transport renewed the cookies after the browser last saved them
+    // (cookiesSource "http"), load session.json into the profile before any page loads: a browser
+    // presenting the pre-rotation cookies looks like a stolen session, and Google signed the
+    // account out when that happened (2026-12-02).
     try {
       const { cookies: existingCookies } = await this.browserCdp.send('Storage.getCookies');
       const hasPsid = existingCookies?.some((c) => c.name === '__Secure-1PSID' && c.value);
-      if (!hasPsid) {
-        const savedSession = readJsonSafe(this.config.sessionFile);
-        if (savedSession?.cookies?.length) {
-          this.log.info('Hydrating browser profile cookies from session.json...');
-          await hydrateCookiesToCdp(this.browserCdp, savedSession.cookies);
-        }
+      const savedSession = readJsonSafe(this.config.sessionFile);
+      const renewedOverHttp = savedSession?.cookiesSource === 'http';
+      if ((!hasPsid || renewedOverHttp) && savedSession?.cookies?.length) {
+        this.log.info(renewedOverHttp ? 'Loading the cookies renewed over HTTP into the browser profile...' : 'Hydrating browser profile cookies from session.json...');
+        await hydrateCookiesToCdp(this.browserCdp, savedSession.cookies);
+        if (renewedOverHttp) writeSecretJson(this.config.sessionFile, { ...savedSession, cookiesSource: 'browser' });
       }
     } catch (err) {
       this.log.warn('Cookie hydration check failed:', err.message);
@@ -728,7 +732,7 @@ export class BrowserEngine {
       const live = await this.liveSession();
       if (!live?.cookies?.length) return;
       const saved = readJsonSafe(this.config.sessionFile) || {};
-      writeSecretJson(this.config.sessionFile, { ...saved, cookies: live.cookies, updatedAt: live.updatedAt, cookiesRotatedAt: live.updatedAt });
+      writeSecretJson(this.config.sessionFile, { ...saved, cookies: live.cookies, updatedAt: live.updatedAt, cookiesRotatedAt: live.updatedAt, cookiesSource: 'browser' });
     } catch (err) {
       this.log.debug(`Could not save the live cookies before hibernating: ${err?.message || err}`);
     }

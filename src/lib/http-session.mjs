@@ -96,7 +96,8 @@ export class HttpSession {
     if (!this.rotating) {
       this.rotating = (async () => {
         const r = await rotateCookies(session);
-        const next = { ...session, cookies: r.cookies, cookiesRotatedAt: new Date().toISOString() };
+        // cookiesSource "http": the browser profile is now behind; it loads these before its next start.
+        const next = { ...session, cookies: r.cookies, cookiesRotatedAt: new Date().toISOString(), cookiesSource: 'http' };
         writeSecretJson(this.sessionFile, next);
         this.log?.debug?.(`Session cookies renewed over HTTP (${r.renewed} set, HTTP ${r.status}).`);
         return next;
