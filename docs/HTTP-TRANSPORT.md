@@ -17,13 +17,34 @@ Measured 2026-12-02 (details below):
 | variable | values | effect |
 | --- | --- | --- |
 | `GEMINI_WEB_TRANSPORT` | `page` (default) / `http` | how text turns reach Gemini |
-| `GEMINI_WEB_ATTESTATION` | `on` (default) / `off` | with `http`: `on` keeps one Chromium per account running and adds a BotGuard attestation from the signed-in page to every turn (4-11 ms); `off` runs text turns with **no browser at all** |
+| `GEMINI_WEB_ATTESTATION` | `auto` (default) / `on` / `off` | with `http`: `auto` uses Chromium only for Neon turns (below), every other text turn runs with no browser; `on` attests every turn; `off` never starts Chromium for text (Neon is then refused) |
 | `GEMINI_WEB_HTTP_CLIENT` | `https` (default) / `cycletls` | network client for HTTP turns (see "CycleTLS") |
 
-With `http` + attestation `off`, Chromium is only needed to **sign in** (menu 3) and for image and
-video turns, which still drive the page. Google did not require the attestation as of 2026-12-02;
-if it starts to (answers from the wrong model, empty replies, HTTP 4xx), turn attestation back on:
-the code path stays ready and costs a few milliseconds per turn.
+### Neon needs a browser (attestation `auto`)
+
+Measured 2026-12-02: Gemini answers Hydrogen and Auto without any attestation, but **refuses Neon**
+("I'm having a hard time fulfilling your request", "I seem to be encountering an error", "Sou
+apenas uma IA com base em texto...") unless the BotGuard attestation was taken after
+**human-like interaction** on the page. In a normal Chrome, the same prompt was answered when
+typed at ~150 ms per key with the mouse moving, and refused when inserted at once or typed in a
+burst; it was refused from the proxy every time before this. So in `auto` (and `on`), a Neon turn
+first gets real mouse movement and a short phrase typed at a human pace into the composer
+(cleared afterwards, ~4-6 s), then the attestation, then the HTTP request. Neon then answered on
+both test accounts; consecutive Neon turns still stall now and then (no reply in 90 s, then the
+`GEMINI_WEB_STALL_FALLBACK` retry), as they did on the page path.
+
+The attestation comes from the page's `botguardBridge` on the new UI. The old UI registers no
+bridges, but the same BotGuard code sits in its app namespace; the proxy finds the hash and the
+BotGuard getter by their shape (minified names change with every build) and builds the session
+headers in Node.
+
+### One cookie jar per account
+
+Cookies renewed over HTTP (browserless turns) go to `session.json` with `cookiesSource: "http"`;
+the next Chromium start loads them into the profile before any page. Without that, a browser
+presenting the pre-rotation cookies looked like a stolen session and **Google signed the account
+out** (three sessions on 2026-12-02). Never let two clients renew the same session's cookies
+independently.
 
 ### What still goes through the page
 
@@ -36,7 +57,8 @@ page, another account or another model inside the transport).
 
 | mode | per account | notes |
 | --- | --- | --- |
-| `http` + attestation `off` | Node only: ~80 MB RSS measured on Windows, no idle CPU | a browser only during sign-in and for media turns |
+| `http` + attestation `off` | Node only: ~80 MB RSS measured on Windows, no idle CPU | a browser only during sign-in and for media turns; Neon refused |
+| `http` + attestation `auto` | Node only, plus one headless Chromium while Neon turns run (it hibernates when idle) | the default |
 | `http` + attestation `on` | + one headless Chromium (~0.9 GB Windows, ~1.6 GB Linux measured) | the tab stays idle; no page animations, menus or pasting |
 | `page` | + one headless Chromium per active account, more CPU per turn | see README, "Hardware Requirements" |
 
@@ -71,7 +93,7 @@ installed); test it before relying on it.
 
 Check in this order, one change at a time (each is a setting, no code change):
 
-1. Served model wrong or replies empty: `GEMINI_WEB_ATTESTATION=on`.
+1. Served model wrong or replies empty: `GEMINI_WEB_ATTESTATION=on` (Neon refused: check it is not `off`).
 2. Connection-level refusals (TLS resets, 403 before any frame): `GEMINI_WEB_HTTP_CLIENT=cycletls`.
 3. Request shape rejected (GraphQL errors such as an unknown `persistedQueryId`): Google changed the
    page's query; capture a turn from the page (`scripts/exp/http-turn.mjs` documents the fields,
