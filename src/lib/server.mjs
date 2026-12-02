@@ -298,6 +298,7 @@ export function formatTimings(timings) {
   }
   if (timings.sendMs != null) parts.push(`send ${s(timings.sendMs)}`);
   if (timings.geminiMs != null) parts.push(`gemini ${s(timings.geminiMs)}`);
+  if (timings.transport) parts.push(`via ${timings.transport}`);
   return parts.length ? ` [${parts.join(', ')}]` : '';
 }
 

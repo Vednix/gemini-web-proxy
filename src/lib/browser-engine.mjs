@@ -17,6 +17,7 @@ import { clampTabsPerAccount, readJsonSafe } from './config.mjs';
 import { ensurePrivateDir, writeSecretJson } from './env.mjs';
 import { httpsRequest } from './http.mjs';
 import { createLogger } from './log.mjs';
+import { fitsHttpTurn, getHttpClient, modeCategoryFor, runHttpTurn, thinkingLevelFor } from './http-transport.mjs';
 import { computeTextDelta, decodeAnyFrame, WebChannelStreamParser } from './proto.mjs';
 import { buildUserAgentOverride, readBrowserIdentity } from './stealth.mjs';
 
@@ -590,10 +591,57 @@ export class BrowserEngine {
     await tab.close();
   }
 
+  /** True when this turn goes over HTTP (GEMINI_WEB_TRANSPORT=http): text turns that fit one request. */
+  _usesHttp(options) {
+    return (
+      this.config.transport === 'http' &&
+      !options.tool &&
+      !(options.attachments && options.attachments.length) &&
+      fitsHttpTurn(options.prompt)
+    );
+  }
+
+  /**
+   * A text turn over HTTP. The browser supplies only the context (cookies, tokens, session
+   * headers, attestation); the request and the reply bypass the page. No fallback to the page:
+   * a failure is the turn's error.
+   */
+  async _generateHttpTurn(options) {
+    const contextStartedAt = Date.now();
+    await this.ensureStarted();
+    const tab = this._liveTabs()[0];
+    if (!tab) throw new Error('No Gemini tab is available (Chromium is restarting).');
+    const context = await tab.httpContext(options.model, options.prompt, {
+      attest: this.config.attestation !== false,
+      temporaryChat: options.temporaryChat ?? this.config.temporaryChat,
+    });
+    const contextMs = Date.now() - contextStartedAt;
+    const client = await getHttpClient(this.config);
+    const promptChars = String(options.prompt || '').length;
+    try {
+      return await runHttpTurn({
+        context,
+        prompt: options.prompt,
+        model: options.model,
+        client,
+        signal: options.signal,
+        onDelta: options.onDelta,
+        timeoutMs: this.config.requestTimeoutMs || 300000,
+        firstContentTimeoutMs: contentWatchdogWindow(this.config.firstFrameTimeoutMs ?? 90000, { promptChars }) || 600000,
+        outputIdleMs: this.config.outputIdleMs || 120000,
+        log: this.log,
+        contextMs,
+      });
+    } finally {
+      this._touchIdleTimer();
+    }
+  }
+
   async generateTurn(options = {}) {
     if (options.signal?.aborted) {
       throw new Error('Request aborted before starting generation');
     }
+    if (this._usesHttp(options)) return this._generateHttpTurn(options);
     await this.ensureStarted();
     const tab = await this._reserveTab();
     try {
@@ -894,6 +942,54 @@ class GeminiTab {
       this.log.warn(`Gemini tab reset failed (${err.message}); discarding the tab.`);
       await this.engine._discardTab(this).catch(() => {});
     }
+  }
+
+  /**
+   * What an HTTP turn needs from the signed-in page (GEMINI_WEB_TRANSPORT=http): cookies, the WIZ
+   * tokens, the session headers that select the model (googleApiBridge), the client hints and,
+   * when `attest`, a BotGuard attestation bound to exactly `queryText` (botguardBridge, a few ms).
+   */
+  async httpContext(model, queryText, { attest = true, temporaryChat = true } = {}) {
+    const args = JSON.stringify({
+      modeId: model?.modelId,
+      modeCategory: modeCategoryFor(model),
+      thinkingLevel: thinkingLevelFor(model),
+      isTemporaryChat: Boolean(temporaryChat),
+    });
+    const page = await this._eval(
+      `(async (meta, queryText, attest) => {
+        const w = window.WIZ_global_data || {};
+        const key = Object.keys(globalThis).find((k) => k.startsWith('__bbx') && globalThis[k] && globalThis[k].googleApiBridge);
+        if (!key) return { error: 'no-bridges' };
+        const b = globalThis[key];
+        const session = await b.googleApiBridge.getBardBidiSessionMetadata(meta);
+        let attestation = null;
+        if (attest && b.botguardBridge) {
+          try { attestation = await b.botguardBridge.attestTurn({ queryText, conversationId: '', parentRequestId: '', parentResponseId: '' }); } catch {}
+        }
+        const ua = navigator.userAgentData;
+        const brands = ua ? ua.brands.map((x) => '"' + x.brand + '";v="' + x.version + '"').join(', ') : '';
+        return {
+          serverToken: w.PI9WOb, apiKey: w.d2zJAe, authUser: w.QrtxK || '0', locale: w.TuX5cc || 'en', mendel: w.GruApd || '',
+          extHeaders: (session && session.headers) || {}, userAgent: navigator.userAgent,
+          clientHints: brands ? { 'sec-ch-ua': brands, 'sec-ch-ua-mobile': ua.mobile ? '?1' : '?0', 'sec-ch-ua-platform': '"' + ua.platform + '"' } : {},
+          attestation: attestation && attestation.botguardResponse ? attestation : null,
+        };
+      })(${args}, ${JSON.stringify(String(queryText ?? ''))}, ${attest ? 'true' : 'false'})`,
+      true,
+      scaledCdpTimeoutMs(String(queryText ?? '').length),
+    );
+    if (!page || page.error) {
+      throw Object.assign(new Error('This Gemini page does not offer the HTTP turn bridges (old UI?); use GEMINI_WEB_TRANSPORT=page for this account.'), {
+        statusCode: 502,
+        code: 'http_transport_unsupported',
+      });
+    }
+    if (!page.serverToken || !page.apiKey) throw createSignedOutError(this.engine?.config?.accountId);
+    const { cookies } = await this.pageCdp.send('Network.getCookies', {
+      urls: ['https://geminiweb-pa.clients6.google.com/', 'https://gemini.google.com/'],
+    });
+    return { ...page, cookies };
   }
 
   /** True when Gemini shows its signed-out page (a "Sign in" link/button and no account). */

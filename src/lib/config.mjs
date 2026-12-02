@@ -222,6 +222,13 @@ export function loadConfig(env = process.env, overrides = {}) {
     temporaryChat: (env.GEMINI_WEB_TEMP_CHAT ?? (fileConfig.temporaryChat === false ? '0' : '1')) !== '0',
     requestTimeoutMs: Number.isFinite(Number(timeoutRaw)) && Number(timeoutRaw) > 0 ? Number(timeoutRaw) : 300000,
     // requestTimeoutMs restarts on every new piece of output; maxTurnMs caps the whole turn.
+    // How a turn reaches Gemini: "page" drives the Gemini page (types, clicks Send, reads the
+    // page's stream); "http" sends the request itself (docs/HTTP-TRANSPORT.md).
+    transport: /^http$/i.test(String(env.GEMINI_WEB_TRANSPORT ?? fileConfig.transport ?? 'page')) ? 'http' : 'page',
+    // HTTP turns carry a BotGuard attestation from the signed-in page (needs Chromium running).
+    attestation: !/^(0|off|false|no)$/i.test(String(env.GEMINI_WEB_ATTESTATION ?? fileConfig.attestation ?? 'on')),
+    // Network client for HTTP turns: "https" (Node) or "cycletls" (Chrome TLS fingerprint, optional package).
+    httpClient: /^cycletls$/i.test(String(env.GEMINI_WEB_HTTP_CLIENT ?? fileConfig.httpClient ?? 'https')) ? 'cycletls' : 'https',
     // Silence after part of an answer that ends the turn as cut at the length limit.
     outputIdleMs: Number(env.GEMINI_WEB_OUTPUT_IDLE_MS ?? fileConfig.outputIdleMs) > 0 ? Number(env.GEMINI_WEB_OUTPUT_IDLE_MS ?? fileConfig.outputIdleMs) : 120000,
     maxTurnMs: Number.isFinite(Number(maxTurnRaw)) && Number(maxTurnRaw) > 0 ? Number(maxTurnRaw) : 1800000,
