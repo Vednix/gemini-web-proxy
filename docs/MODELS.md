@@ -49,6 +49,8 @@ The prompt: a code word on the first line, a `=== MARKER nnnn ===` line every ~5
 | `gemini-4-auto` | 20k, 50k, 100k (another 100k run read only the part in the chat box) | 300k: code word and record yes, markers no; 500k and 1M: only the first ~100k tokens of the file (last marker seen 20 of 100/200) |
 | `gemini-4-neon` | not measured: on the measured account it did not start answering on 50k-300k attached prompts (stall, then the Hydrogen fallback answered) | 500k and 1M: all correct (97 s, 160 s) |
 
+**Same in a normal Chrome (2026-12-02).** The 100k-token prompt attached by hand in the user's own Chrome (no proxy): Neon failed on both accounts ("I seem to be encountering an error" after 56 s on the new UI, "I encountered an error doing what you asked" after 14 s on the old UI; Gemini titled both chats "File Processing Error"), so Neon's trouble with large attachments is Gemini's, not the proxy's. Hydrogen on the old UI answered that the file was "truncated after Record 004088 (MARKER 0022)": it had read ~390k of the 400k characters and missed the questions at the end. Through the proxy that cut does not lose the request, because its end is repeated in the chat box.
+
 So above ~100k tokens Gemini Web no longer reads an attached request as a whole: it looks things up in it. A specific function or error message from early in a long agent session is still found; anything that needs the whole history at once (what changed overall, what is missing, consistency across files) is not. This is why `context_length` is **100,000**: clients that compact on it (Codex, OpenCode) summarize the conversation before Gemini starts searching it. The Gemini 4 catalogue's 1M figure is the model's, not what the web app gives an attached file.
 
 Other observations on long prompts:
@@ -75,6 +77,7 @@ What the proxy does: when an answer stops mid-way without finishing (`GEMINI_WEB
 ```bash
 node scripts/measure-limits.mjs context --model gemini-4-hydrogen --tokens 50000,100000,150000 --account <id>
 node scripts/measure-limits.mjs output  --model gemini-4-hydrogen --format numbers --lines 40000 --account <id>
+node scripts/measure-limits.mjs context --tokens 100000 --write-prompt request.txt   # to attach by hand in a browser
 ```
 
 Every run spends the account's quota; a 3M-token prompt is a 12 MB upload. `--out file.jsonl` keeps one JSON line per run.

@@ -228,6 +228,17 @@ function record(entry) {
   if (out) appendFileSync(out, `${JSON.stringify(entry)}\n`);
 }
 
+if (mode === 'context' && option('write-prompt')) {
+  // --write-prompt <file>: save the prompt for one size (first of --tokens) to try it by hand in a
+  // normal browser, then print what a correct answer contains.
+  const tokens = Number(option('tokens', '100000').split(',')[0]) || 100000;
+  const t = buildContextPrompt(tokens, tokens);
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(option('write-prompt'), t.prompt, 'utf8');
+  console.log(JSON.stringify({ tokens, chars: t.prompt.length, codeWord: t.codeWord, lastMarker: t.markers, missing: t.missing, record: t.target }));
+  process.exit(0);
+}
+
 if (mode === 'context') {
   const sizes = option('tokens', '100000').split(',').map((s) => Number(s.trim())).filter((n) => n > 0);
   for (const tokens of sizes) {
