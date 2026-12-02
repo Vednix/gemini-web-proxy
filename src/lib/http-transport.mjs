@@ -384,7 +384,11 @@ export async function runHttpTurn({
         const f = decodeGraphqlFrame(item.payload);
         if (!f) continue;
         stats.decoded += 1;
-        if (f.phase && stats.phases[stats.phases.length - 1] !== f.phase) stats.phases.push(f.phase);
+        if (f.phase && stats.phases[stats.phases.length - 1] !== f.phase) {
+          stats.phases.push(f.phase);
+          if (f.phase === 'ROUTED' && !stats.routedAt) stats.routedAt = Date.now();
+          if (f.phase === 'STREAMING' && !stats.streamingAt) stats.streamingAt = Date.now();
+        }
         if (f.cid) state.cid = f.cid;
         if (f.rid) state.rid = f.rid;
         if (f.rcid) state.rcid = f.rcid;
@@ -512,6 +516,8 @@ export async function runHttpTurn({
         totalMs: now - startedAt + (contextMs ?? 0),
         promptChars: text.length,
         transport: client.name,
+        routedMs: stats.routedAt ? stats.routedAt - sentAt : null,
+        streamingMs: stats.streamingAt ? stats.streamingAt - sentAt : null,
       },
       mediaUrls: [...state.mediaUrls],
       truncated,
