@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +19,7 @@ import { ensurePrivateDir, writeSecretJson } from './env.mjs';
 import { httpsRequest } from './http.mjs';
 import { createLogger } from './log.mjs';
 import { HttpSession } from './http-session.mjs';
-import { fitsHttpTurn, getHttpClient, modeCategoryFor, runHttpTurn, thinkingLevelFor } from './http-transport.mjs';
+import { buildSessionExtHeaders, fitsHttpTurn, getHttpClient, modeCategoryFor, runHttpTurn, thinkingLevelFor } from './http-transport.mjs';
 import { computeTextDelta, decodeAnyFrame, WebChannelStreamParser } from './proto.mjs';
 import { buildUserAgentOverride, readBrowserIdentity } from './stealth.mjs';
 
@@ -1086,32 +1087,81 @@ class GeminiTab {
     const page = await this._eval(
       `(async (meta, queryText, attest) => {
         const w = window.WIZ_global_data || {};
-        const key = Object.keys(globalThis).find((k) => k.startsWith('__bbx') && globalThis[k] && globalThis[k].googleApiBridge);
-        if (!key) return { error: 'no-bridges' };
-        const b = globalThis[key];
-        const session = await b.googleApiBridge.getBardBidiSessionMetadata(meta);
-        let attestation = null;
-        if (attest && b.botguardBridge) {
-          try { attestation = await b.botguardBridge.attestTurn({ queryText, conversationId: '', parentRequestId: '', parentResponseId: '' }); } catch {}
-        }
         const ua = navigator.userAgentData;
         const brands = ua ? ua.brands.map((x) => '"' + x.brand + '";v="' + x.version + '"').join(', ') : '';
-        return {
+        const common = {
           serverToken: w.PI9WOb, apiKey: w.d2zJAe, authUser: w.QrtxK || '0', locale: w.TuX5cc || 'en', mendel: w.GruApd || '',
-          extHeaders: (session && session.headers) || {}, userAgent: navigator.userAgent,
+          build: w.cfb2h || '', userAgent: navigator.userAgent,
           clientHints: brands ? { 'sec-ch-ua': brands, 'sec-ch-ua-mobile': ua.mobile ? '?1' : '?0', 'sec-ch-ua-platform': '"' + ua.platform + '"' } : {},
-          attestation: attestation && attestation.botguardResponse ? attestation : null,
         };
+        const key = Object.keys(globalThis).find((k) => k.startsWith('__bbx') && globalThis[k] && globalThis[k].googleApiBridge);
+        if (key) {
+          // New UI: the page's own bridges.
+          const b = globalThis[key];
+          const session = await b.googleApiBridge.getBardBidiSessionMetadata(meta);
+          let attestation = null;
+          if (attest && b.botguardBridge) {
+            try { attestation = await b.botguardBridge.attestTurn({ queryText, conversationId: '', parentRequestId: '', parentResponseId: '' }); } catch {}
+          }
+          return { ...common, via: 'bridges', extHeaders: (session && session.headers) || null,
+            attestation: attestation && attestation.botguardResponse ? attestation : null };
+        }
+        // Old UI: no bridges, but the same BotGuard code is loaded in the app namespace (the
+        // object with thousands of members, default_BardChatUi in 2026-12). Find by shape, not
+        // name (minified names change with every build): the hash of queryText + salt
+        // (returns {qh, cid, prqid, prsid}) and the singleton getter whose object has snapshot().
+        let attestation = null;
+        let found = false;
+        if (attest) {
+          const ns = Object.values(Object.getOwnPropertyDescriptors(globalThis)).map((d) => d.value)
+            .find((v) => v && typeof v === 'object' && !Array.isArray(v) && (() => { try { return Object.keys(v).length > 1000; } catch { return false; } })());
+          if (ns) {
+            const fns = Object.values(ns).filter((v) => typeof v === 'function').map((v) => { let src = ''; try { src = Function.prototype.toString.call(v); } catch {} return [v, src]; });
+            const hash = fns.find(([, src]) => src.includes('botguardSalt') && src.includes('digest') && src.includes('qh:'));
+            const getters = fns.filter(([, src]) => src.length < 400 && /isDisposed\\(\\)/.test(src) && /=>new [\\w$]+\\(\\{/.test(src));
+            for (const [getter] of hash ? getters : []) {
+              let inst = null;
+              try { inst = getter(); } catch {}
+              if (!inst || typeof inst.snapshot !== 'function') continue;
+              found = true;
+              const salt = [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join('');
+              try {
+                const r = await inst.snapshot({ kgd: hash[0]({ queryText, botguardSalt: salt, conversationId: '', parentRequestId: '', parentResponseId: '' }) });
+                if (typeof r === 'string' && r) attestation = { botguardResponse: r, botguardSalt: salt };
+              } catch {}
+              break;
+            }
+          }
+        }
+        if (!w.PI9WOb) return { error: 'no-page' };
+        if (attest && !found) return { error: 'no-attestation' };
+        return { ...common, via: 'page-code', extHeaders: null, attestation };
       })(${args}, ${JSON.stringify(String(queryText ?? ''))}, ${attest ? 'true' : 'false'})`,
       true,
       scaledCdpTimeoutMs(String(queryText ?? '').length),
     );
     if (!page || page.error) {
-      // A signed-out page has no bridges either: say so (routing then skips the account).
+      // A signed-out page has neither: say so (routing then skips the account).
       if (await this._isSignedOut().catch(() => false)) throw createSignedOutError(this.engine?.config?.accountId);
-      throw Object.assign(new Error('This Gemini page does not offer the HTTP turn bridges (old UI?); use GEMINI_WEB_TRANSPORT=page for this account.'), {
+      throw Object.assign(new Error(`This Gemini page offers no way to attest an HTTP turn (${page?.error || 'no answer'}); use GEMINI_WEB_TRANSPORT=page for this account.`), {
         statusCode: 502,
         code: 'http_transport_unsupported',
+      });
+    }
+    if (!page.extHeaders) {
+      // Old UI: build the session headers in Node (byte-identical to the new UI's).
+      const saved = readJsonSafe(this.engine?.config?.sessionFile) || {};
+      if (!saved.httpDeviceId && this.engine?.config?.sessionFile) {
+        saved.httpDeviceId = crypto.randomUUID().toUpperCase();
+        writeSecretJson(this.engine.config.sessionFile, saved);
+      }
+      page.extHeaders = buildSessionExtHeaders({
+        model,
+        locale: page.locale || 'en',
+        temporaryChat,
+        build: page.build,
+        timeZone: process.env.GEMINI_WEB_TIMEZONE || Intl.DateTimeFormat().resolvedOptions().timeZone,
+        deviceId: saved.httpDeviceId,
       });
     }
     if (!page.serverToken || !page.apiKey) throw createSignedOutError(this.engine?.config?.accountId);
