@@ -1085,7 +1085,7 @@ class GeminiTab {
       isTemporaryChat: Boolean(temporaryChat),
     });
     const page = await this._eval(
-      `(async (meta, queryText, attest) => {
+      `(async (meta, queryText, attest, preferPageCode) => {
         const w = window.WIZ_global_data || {};
         const ua = navigator.userAgentData;
         const brands = ua ? ua.brands.map((x) => '"' + x.brand + '";v="' + x.version + '"').join(', ') : '';
@@ -1095,7 +1095,7 @@ class GeminiTab {
           clientHints: brands ? { 'sec-ch-ua': brands, 'sec-ch-ua-mobile': ua.mobile ? '?1' : '?0', 'sec-ch-ua-platform': '"' + ua.platform + '"' } : {},
         };
         const key = Object.keys(globalThis).find((k) => k.startsWith('__bbx') && globalThis[k] && globalThis[k].googleApiBridge);
-        if (key) {
+        if (key && !preferPageCode) {
           // New UI: the page's own bridges.
           const b = globalThis[key];
           const session = await b.googleApiBridge.getBardBidiSessionMetadata(meta);
@@ -1136,7 +1136,7 @@ class GeminiTab {
         if (!w.PI9WOb) return { error: 'no-page' };
         if (attest && !found) return { error: 'no-attestation' };
         return { ...common, via: 'page-code', extHeaders: null, attestation };
-      })(${args}, ${JSON.stringify(String(queryText ?? ''))}, ${attest ? 'true' : 'false'})`,
+      })(${args}, ${JSON.stringify(String(queryText ?? ''))}, ${attest ? 'true' : 'false'}, ${process.env.GEMINI_WEB_ATTEST_VIA === 'page-code' ? 'true' : 'false'})`,
       true,
       scaledCdpTimeoutMs(String(queryText ?? '').length),
     );
