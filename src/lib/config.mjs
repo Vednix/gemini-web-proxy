@@ -136,6 +136,14 @@ function readConfiguredApiKey(env, fileConfig) {
   return String(fileConfig.apiKey ?? '');
 }
 
+/** GEMINI_WEB_ATTESTATION: auto (default) | on | off. */
+export function parseAttestationMode(value) {
+  const v = String(value ?? 'auto').trim().toLowerCase();
+  if (/^(0|off|false|no|none)$/.test(v)) return 'off';
+  if (/^(1|on|true|yes|all)$/.test(v)) return 'on';
+  return 'auto';
+}
+
 export function loadConfig(env = process.env, overrides = {}) {
   const configDir = defaultConfigDir(env);
   const fileConfig = readJsonSafe(path.join(configDir, 'config.json'), {}) || {};
@@ -225,8 +233,9 @@ export function loadConfig(env = process.env, overrides = {}) {
     // How a turn reaches Gemini: "page" drives the Gemini page (types, clicks Send, reads the
     // page's stream); "http" sends the request itself (docs/HTTP-TRANSPORT.md).
     transport: /^http$/i.test(String(env.GEMINI_WEB_TRANSPORT ?? fileConfig.transport ?? 'page')) ? 'http' : 'page',
-    // HTTP turns carry a BotGuard attestation from the signed-in page (needs Chromium running).
-    attestation: !/^(0|off|false|no)$/i.test(String(env.GEMINI_WEB_ATTESTATION ?? fileConfig.attestation ?? 'on')),
+    // BotGuard attestation for HTTP turns, from the signed-in page (needs Chromium):
+    // "auto" only for the models Google gates on it (Neon), "on" for every turn, "off" never.
+    attestation: parseAttestationMode(env.GEMINI_WEB_ATTESTATION ?? fileConfig.attestation),
     // Network client for HTTP turns: "https" (Node) or "cycletls" (Chrome TLS fingerprint, optional package).
     httpClient: /^cycletls$/i.test(String(env.GEMINI_WEB_HTTP_CLIENT ?? fileConfig.httpClient ?? 'https')) ? 'cycletls' : 'https',
     // Silence after part of an answer that ends the turn as cut at the length limit.

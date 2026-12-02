@@ -27,9 +27,9 @@ const SETTINGS = [
   {
     key: 'GEMINI_WEB_ATTESTATION',
     label: 'Attest HTTP turns with the browser (BotGuard)',
-    hint: 'on keeps one Chromium per account running (~0.3-0.5 GB RAM); off runs text turns with no browser at all (not required by Google as of 2026-12)',
-    show: (v) => (OFF_RE.test(String(v ?? '1')) ? 'off' : 'on'),
-    parse: (input) => (OFF_RE.test(input) ? 'off' : /^(1|on|yes|true)$/i.test(input) ? 'on' : undefined),
+    hint: 'auto: Chromium only for Neon turns (Neon needs it); on: every turn; off: never (no browser at all, Neon refuses)',
+    show: (v) => (OFF_RE.test(String(v ?? 'auto')) ? 'off' : /^(1|on|yes|true|all)$/i.test(String(v ?? '')) ? 'on' : 'auto'),
+    parse: (input) => (OFF_RE.test(input) ? 'off' : /^(1|on|yes|true|all)$/i.test(input) ? 'on' : /^auto$/i.test(input) ? 'auto' : undefined),
   },
   {
     key: 'GEMINI_WEB_HTTP_CLIENT',

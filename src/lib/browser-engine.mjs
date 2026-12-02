@@ -51,6 +51,17 @@ export function contentWatchdogWindow(baseMs, { tool = null, promptChars = 0 } =
   return (tool ? base * 2 : base) + prefill;
 }
 
+/**
+ * Whether an HTTP turn takes a BotGuard attestation from the browser, and whether the page first
+ * sees human-like input. "auto": only the models Gemini gates on it (Neon, MODE_CATEGORY_PRO).
+ */
+export function attestationFor(mode, model) {
+  const gated = modeCategoryFor(model) === 'MODE_CATEGORY_PRO';
+  if (mode === 'off') return { attest: false, humanize: false };
+  if (mode === 'on') return { attest: true, humanize: gated };
+  return { attest: gated, humanize: gated };
+}
+
 /** Error raised when Gemini accepted the prompt but never streamed any reply content back. */
 export function createNoResponseError(model, waitedMs) {
   const label = model?.name || model?.id || 'the selected model';
@@ -611,13 +622,15 @@ export class BrowserEngine {
     const contextStartedAt = Date.now();
     const temporaryChat = options.temporaryChat ?? this.config.temporaryChat;
     let context;
-    if (this.config.attestation !== false || this.started) {
-      // Attestation on: the signed-in page supplies everything, attestation included. A browser
-      // already running for other reasons (media turns) is used too: its cookies are the live ones.
+    const { attest, humanize } = attestationFor(this.config.attestation, options.model);
+    if (attest || this.started) {
+      // The signed-in page supplies everything, attestation included. A browser already running
+      // for other reasons (media turns) is used too: its cookies are the live ones.
       await this.ensureStarted();
       const tab = this._liveTabs()[0];
       if (!tab) throw new Error('No Gemini tab is available (Chromium is restarting).');
-      context = await tab.httpContext(options.model, options.prompt, { attest: this.config.attestation !== false, temporaryChat });
+      // One tab types at a time: concurrent human-like input on one page would interleave.
+      context = await tab.enqueue(() => tab.httpContext(options.model, options.prompt, { attest, humanize, temporaryChat }));
     } else {
       // Attestation off: no browser at all (session.json, cookie rotation, GET /app).
       this.httpSession ||= new HttpSession({ sessionFile: this.config.sessionFile, log: this.log });
@@ -987,11 +1000,79 @@ class GeminiTab {
   }
 
   /**
+   * Real mouse movement and typing at a human pace into the composer, then cleared. Gemini gates
+   * Neon on the interaction BotGuard records before the attestation (measured 2026-12-02 in a
+   * normal Chrome: the same prompt was answered when typed at ~150 ms per key with the mouse
+   * moving, and refused when inserted at once or typed in a burst). Hydrogen is not gated.
+   */
+  async _humanInteraction() {
+    const rect = await this._eval(`(() => {
+      const e = document.querySelector('.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"]');
+      if (!e) return null;
+      const r = e.getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height, vw: innerWidth, vh: innerHeight };
+    })()`);
+    if (!rect) return;
+    const rnd = (a, b) => a + Math.random() * (b - a);
+    const mouse = (type, x, y, extra = {}) => this.pageCdp.send('Input.dispatchMouseEvent', { type, x, y, ...extra });
+    // A short path from somewhere on the page to the composer.
+    const sx = rnd(rect.vw * 0.25, rect.vw * 0.75);
+    const sy = rnd(rect.vh * 0.6, rect.vh * 0.9);
+    const tx = rect.left + rnd(rect.width * 0.2, rect.width * 0.6);
+    const ty = rect.top + rect.height / 2;
+    const steps = 8 + Math.floor(Math.random() * 6);
+    for (let i = 1; i <= steps; i++) {
+      const k = i / steps;
+      await mouse('mouseMoved', sx + (tx - sx) * k + rnd(-6, 6), sy + (ty - sy) * k + rnd(-4, 4));
+      await sleep(rnd(18, 45));
+    }
+    await mouse('mousePressed', tx, ty, { button: 'left', clickCount: 1 });
+    await sleep(rnd(50, 110));
+    await mouse('mouseReleased', tx, ty, { button: 'left', clickCount: 1 });
+    await sleep(rnd(250, 500));
+    const words = ['ok', 'vamos', 'ver', 'isso', 'agora', 'teste', 'certo', 'entao', 'bom', 'dia'];
+    const phrase = Array.from({ length: 3 }, () => words[Math.floor(Math.random() * words.length)]).join(' ');
+    const key = (type, ch) => {
+      const space = ch === ' ';
+      const upper = ch.toUpperCase();
+      return this.pageCdp.send('Input.dispatchKeyEvent', {
+        type,
+        key: ch,
+        code: space ? 'Space' : `Key${upper}`,
+        windowsVirtualKeyCode: space ? 32 : upper.charCodeAt(0),
+        ...(type === 'keyDown' ? { text: ch, unmodifiedText: ch } : {}),
+      });
+    };
+    for (const ch of phrase) {
+      await key('keyDown', ch);
+      await sleep(rnd(30, 70));
+      await key('keyUp', ch);
+      await sleep(rnd(70, 200));
+    }
+    await sleep(rnd(300, 600));
+    // Clear what was typed (Ctrl+A, Backspace), as a person would.
+    const send = (p) => this.pageCdp.send('Input.dispatchKeyEvent', p);
+    await send({ type: 'keyDown', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17, modifiers: 2 });
+    await send({ type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+    await send({ type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+    await send({ type: 'keyUp', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17 });
+    await sleep(rnd(80, 160));
+    await send({ type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+    await send({ type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+    await sleep(rnd(150, 300));
+  }
+
+  /**
    * What an HTTP turn needs from the signed-in page (GEMINI_WEB_TRANSPORT=http): cookies, the WIZ
    * tokens, the session headers that select the model (googleApiBridge), the client hints and,
    * when `attest`, a BotGuard attestation bound to exactly `queryText` (botguardBridge, a few ms).
    */
-  async httpContext(model, queryText, { attest = true, temporaryChat = true } = {}) {
+  async httpContext(model, queryText, { attest = true, humanize = false, temporaryChat = true } = {}) {
+    // Neon is refused ("I'm having a hard time fulfilling your request") unless the page saw
+    // human-like input before the attestation; see _humanInteraction.
+    if (attest && humanize) {
+      await this._humanInteraction().catch((err) => this.log.debug(`Human-like input before attestation failed: ${err?.message || err}`));
+    }
     const args = JSON.stringify({
       modeId: model?.modelId,
       modeCategory: modeCategoryFor(model),
@@ -1022,6 +1103,8 @@ class GeminiTab {
       scaledCdpTimeoutMs(String(queryText ?? '').length),
     );
     if (!page || page.error) {
+      // A signed-out page has no bridges either: say so (routing then skips the account).
+      if (await this._isSignedOut().catch(() => false)) throw createSignedOutError(this.engine?.config?.accountId);
       throw Object.assign(new Error('This Gemini page does not offer the HTTP turn bridges (old UI?); use GEMINI_WEB_TRANSPORT=page for this account.'), {
         statusCode: 502,
         code: 'http_transport_unsupported',

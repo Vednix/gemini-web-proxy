@@ -181,8 +181,8 @@ export class AccountPool {
             if (live?.cookies?.length) {
               session = { ...session, cookies: live.cookies, updatedAt: live.updatedAt };
               writeSecretJson(acctConfig.sessionFile, session);
-            } else if (acctConfig.transport === 'http' && acctConfig.attestation === false) {
-              // No browser in this mode: renew the saved cookies over HTTP first.
+            } else if (acctConfig.transport === 'http' && !engine.started) {
+              // No browser running (HTTP transport): renew the saved cookies over HTTP first.
               engine.httpSession ||= new HttpSession({ sessionFile: acctConfig.sessionFile });
               session = await engine.httpSession.freshSession().catch(() => session);
             }

@@ -134,11 +134,21 @@ test('transport and attestation settings', async () => {
   const { loadConfig } = await import('../src/lib/config.mjs');
   const c = loadConfig({ GEMINI_WEB_CONFIG_DIR: '/tmp/gwp-test-http', GEMINI_WEB_TRANSPORT: 'http', GEMINI_WEB_ATTESTATION: 'off' });
   assert.equal(c.transport, 'http');
-  assert.equal(c.attestation, false);
+  assert.equal(c.attestation, 'off');
   assert.equal(c.httpClient, 'https');
   const d = loadConfig({ GEMINI_WEB_CONFIG_DIR: '/tmp/gwp-test-http' });
   assert.equal(d.transport, 'page');
-  assert.equal(d.attestation, true);
+  assert.equal(d.attestation, 'auto');
+});
+
+test('attestation "auto" uses the browser (with human-like input) only for Neon', async () => {
+  const { attestationFor } = await import('../src/lib/browser-engine.mjs');
+  const neon = { modelId: 'e6fa609c3fa255c0' };
+  const hydrogen = { modelId: '56fdd199312815e2' };
+  assert.deepEqual(attestationFor('auto', neon), { attest: true, humanize: true });
+  assert.deepEqual(attestationFor('auto', hydrogen), { attest: false, humanize: false });
+  assert.deepEqual(attestationFor('on', hydrogen), { attest: true, humanize: false });
+  assert.deepEqual(attestationFor('off', neon), { attest: false, humanize: false });
 });
 
 test('session headers built in Node match what the page sends', async () => {
