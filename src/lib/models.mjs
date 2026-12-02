@@ -659,7 +659,19 @@ export function openCodeModel(model) {
   return out;
 }
 
-export function toOpenAIModelObject(model, providerID = 'gemini-web') {
+/**
+ * Context the proxy can really give a model. The page path reads ~100k tokens (the chat box plus
+ * an attached file Gemini only searches above that); the HTTP transport sends the prompt inline,
+ * read whole up to the 1 MiB request cap (~250k tokens): advertise 240k there (docs/HTTP-TRANSPORT.md).
+ */
+export const HTTP_TRANSPORT_WINDOW = 240_000;
+export function effectiveWindow(model, transport = 'page') {
+  const base = model.window || model.contextWindow || 100_000;
+  if (transport !== 'http' || !/^gemini-4-/.test(String(model.id || model.slugBase || ''))) return base;
+  return Math.max(base, HTTP_TRANSPORT_WINDOW);
+}
+
+export function toOpenAIModelObject(model, providerID = 'gemini-web', { transport = 'page' } = {}) {
   const hasThinking = Array.isArray(model.thinkingLevels) && model.thinkingLevels.length > 0;
   const reasoning = model.capabilities?.reasoning !== false;
   const vision = model.capabilities?.vision !== false;
@@ -671,7 +683,7 @@ export function toOpenAIModelObject(model, providerID = 'gemini-web') {
     created: 1764000000,
     owned_by: providerID || 'gemini-web',
     name: model.name,
-    context_length: model.window || model.contextWindow || 100_000,
+    context_length: effectiveWindow(model, transport),
     max_output_tokens: model.outputLimit || 20_000,
     capabilities: {
       tools,

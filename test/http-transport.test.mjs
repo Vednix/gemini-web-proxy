@@ -153,3 +153,11 @@ test('session headers built in Node match what the page sends', async () => {
   assert.ok(raw.includes(Buffer.from([0x78, 0x01, 0x80, 0x01, 0x02])));
   assert.equal(h['x-goog-ext-525005358-bin'], 'CgAQAQ==');
 });
+
+test('the advertised context follows the transport (page ~100k, http 240k)', async () => {
+  const { effectiveWindow, toOpenAIModelObject, KNOWN_MODELS_FALLBACK } = await import('../src/lib/models.mjs');
+  const hydro = { ...KNOWN_MODELS_FALLBACK.find((m) => m.slugBase === 'gemini-4-hydrogen'), id: 'gemini-4-hydrogen' };
+  assert.equal(effectiveWindow(hydro, 'page'), 100_000);
+  assert.equal(effectiveWindow(hydro, 'http'), 240_000);
+  assert.equal(toOpenAIModelObject(hydro, 'x', { transport: 'http' }).context_length, 240_000);
+});

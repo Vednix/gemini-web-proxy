@@ -665,7 +665,7 @@ export function createProxyServer({
           : resolveVisibleModels(catalog?.models || [], config);
         sendJson(res, 200, {
           object: 'list',
-          data: visible.map((m) => toOpenAIModelObject(m, config?.providerID || 'gemini-web')),
+          data: visible.map((m) => toOpenAIModelObject(m, config?.providerID || 'gemini-web', { transport: config?.transport })),
         });
         return;
       }
