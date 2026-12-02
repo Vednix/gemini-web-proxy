@@ -17,6 +17,7 @@ import { clampTabsPerAccount, readJsonSafe } from './config.mjs';
 import { ensurePrivateDir, writeSecretJson } from './env.mjs';
 import { httpsRequest } from './http.mjs';
 import { createLogger } from './log.mjs';
+import { HttpSession } from './http-session.mjs';
 import { fitsHttpTurn, getHttpClient, modeCategoryFor, runHttpTurn, thinkingLevelFor } from './http-transport.mjs';
 import { computeTextDelta, decodeAnyFrame, WebChannelStreamParser } from './proto.mjs';
 import { buildUserAgentOverride, readBrowserIdentity } from './stealth.mjs';
@@ -608,13 +609,20 @@ export class BrowserEngine {
    */
   async _generateHttpTurn(options) {
     const contextStartedAt = Date.now();
-    await this.ensureStarted();
-    const tab = this._liveTabs()[0];
-    if (!tab) throw new Error('No Gemini tab is available (Chromium is restarting).');
-    const context = await tab.httpContext(options.model, options.prompt, {
-      attest: this.config.attestation !== false,
-      temporaryChat: options.temporaryChat ?? this.config.temporaryChat,
-    });
+    const temporaryChat = options.temporaryChat ?? this.config.temporaryChat;
+    let context;
+    if (this.config.attestation !== false || this.started) {
+      // Attestation on: the signed-in page supplies everything, attestation included. A browser
+      // already running for other reasons (media turns) is used too: its cookies are the live ones.
+      await this.ensureStarted();
+      const tab = this._liveTabs()[0];
+      if (!tab) throw new Error('No Gemini tab is available (Chromium is restarting).');
+      context = await tab.httpContext(options.model, options.prompt, { attest: this.config.attestation !== false, temporaryChat });
+    } else {
+      // Attestation off: no browser at all (session.json, cookie rotation, GET /app).
+      this.httpSession ||= new HttpSession({ sessionFile: this.config.sessionFile, log: this.log });
+      context = await this.httpSession.context(options.model, { temporaryChat });
+    }
     const contextMs = Date.now() - contextStartedAt;
     const client = await getHttpClient(this.config);
     const promptChars = String(options.prompt || '').length;
@@ -632,8 +640,12 @@ export class BrowserEngine {
         log: this.log,
         contextMs,
       });
+    } catch (err) {
+      // A rejected session or token: fetch the page tokens again on the next turn.
+      if (err?.statusCode === 401 || err?.code === 'session_signed_out') this.httpSession?.invalidate();
+      throw err;
     } finally {
-      this._touchIdleTimer();
+      if (this.started) this._touchIdleTimer();
     }
   }
 
@@ -676,7 +688,23 @@ export class BrowserEngine {
   }
 
   async hibernate() {
+    await this._saveLiveCookies();
     await this._teardown();
+  }
+
+  /**
+   * Keep session.json current before Chromium goes away: Chrome rotates the cookies, and the
+   * browserless HTTP path (GEMINI_WEB_ATTESTATION=off) continues from the saved copy.
+   */
+  async _saveLiveCookies() {
+    try {
+      const live = await this.liveSession();
+      if (!live?.cookies?.length) return;
+      const saved = readJsonSafe(this.config.sessionFile) || {};
+      writeSecretJson(this.config.sessionFile, { ...saved, cookies: live.cookies, updatedAt: live.updatedAt, cookiesRotatedAt: live.updatedAt });
+    } catch (err) {
+      this.log.debug(`Could not save the live cookies before hibernating: ${err?.message || err}`);
+    }
   }
 
   async _teardown() {

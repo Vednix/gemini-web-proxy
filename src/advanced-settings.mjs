@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * gemini-web settings - "Advanced settings" menu: privacy, parallel tabs, stalled-reply
+ * gemini-web settings - "Advanced settings" menu: transport, attestation, privacy, parallel tabs, stalled-reply
  * watchdog, fallback model, reply timeout and temporary chats, all stored in <configDir>/env.
  *
  * Exits with 0 when something changed (installer menus restart the proxy), 3 for "Back".
@@ -17,6 +17,27 @@ const OFF_RE = /^(0|off|false|no|none)$/i;
 
 /** Each setting: env key, label, how to show the current value, and how to parse a new one. */
 const SETTINGS = [
+  {
+    key: 'GEMINI_WEB_TRANSPORT',
+    label: 'How text turns reach Gemini',
+    hint: 'http (sends the request itself: faster, up to ~250k tokens read whole) or page (types into the Gemini page); images/video always use the page',
+    show: (v) => (/^http$/i.test(String(v ?? '')) ? 'http' : 'page'),
+    parse: (input) => (/^(http|page)$/i.test(input) ? input.toLowerCase() : undefined),
+  },
+  {
+    key: 'GEMINI_WEB_ATTESTATION',
+    label: 'Attest HTTP turns with the browser (BotGuard)',
+    hint: 'on keeps one Chromium per account running (~0.3-0.5 GB RAM); off runs text turns with no browser at all (not required by Google as of 2026-12)',
+    show: (v) => (OFF_RE.test(String(v ?? '1')) ? 'off' : 'on'),
+    parse: (input) => (OFF_RE.test(input) ? 'off' : /^(1|on|yes|true)$/i.test(input) ? 'on' : undefined),
+  },
+  {
+    key: 'GEMINI_WEB_HTTP_CLIENT',
+    label: 'Network client for HTTP turns',
+    hint: 'https (Node) or cycletls (Chrome TLS fingerprint; needs `npm install cycletls`, see docs/HTTP-TRANSPORT.md)',
+    show: (v) => (/^cycletls$/i.test(String(v ?? '')) ? 'cycletls' : 'https'),
+    parse: (input) => (/^(https|cycletls)$/i.test(input) ? input.toLowerCase() : undefined),
+  },
   {
     key: 'GEMINI_WEB_EXPOSE_EMAIL',
     label: 'Show account emails in /v1/quota and /v1/accounts',

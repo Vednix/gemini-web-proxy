@@ -117,3 +117,39 @@ test('a GraphQL error (e.g. the 1 MiB cap) fails the turn with a clear message',
   const client = fakeClient([[`${body.length}\n${body}`]]);
   await assert.rejects(runHttpTurn({ context, prompt: 'x', model: hydrogenHigh, client }), (err) => err.statusCode === 413 && /1 MiB/.test(err.message));
 });
+
+test('Set-Cookie from the cookie rotation replaces the old value and keeps the rest', async () => {
+  const { mergeSetCookies } = await import('../src/lib/http-session.mjs');
+  const before = [
+    { name: '__Secure-1PSIDTS', value: 'old', domain: '.google.com', path: '/' },
+    { name: 'SID', value: 'keep', domain: '.google.com', path: '/' },
+  ];
+  const after = mergeSetCookies(before, ['__Secure-1PSIDTS=new; Domain=.google.com; Path=/; Secure; HttpOnly; Max-Age=31536000']);
+  assert.equal(after.find((c) => c.name === '__Secure-1PSIDTS').value, 'new');
+  assert.equal(after.find((c) => c.name === 'SID').value, 'keep');
+  assert.equal(after.length, 2);
+});
+
+test('transport and attestation settings', async () => {
+  const { loadConfig } = await import('../src/lib/config.mjs');
+  const c = loadConfig({ GEMINI_WEB_CONFIG_DIR: '/tmp/gwp-test-http', GEMINI_WEB_TRANSPORT: 'http', GEMINI_WEB_ATTESTATION: 'off' });
+  assert.equal(c.transport, 'http');
+  assert.equal(c.attestation, false);
+  assert.equal(c.httpClient, 'https');
+  const d = loadConfig({ GEMINI_WEB_CONFIG_DIR: '/tmp/gwp-test-http' });
+  assert.equal(d.transport, 'page');
+  assert.equal(d.attestation, true);
+});
+
+test('session headers built in Node match what the page sends', async () => {
+  const { buildSessionExtHeaders } = await import('../src/lib/http-transport.mjs');
+  // Reference captured from googleApiBridge.getBardBidiSessionMetadata (Hydrogen High, temporary chat),
+  // with a synthetic device id.
+  const h = buildSessionExtHeaders({ model: { modelId: '56fdd199312815e2', thinkingKey: 'high' }, locale: 'en', temporaryChat: true, build: 'boq_test', timeZone: 'UTC', deviceId: 'DEVICE' });
+  const raw = Buffer.from(h['x-goog-ext-525001261-bin'], 'base64');
+  assert.ok(raw.includes(Buffer.from('56fdd199312815e2')));
+  assert.equal(raw[0], 0x08); // field 1, varint
+  // field 15 (category FAST=1) and field 16 (thinking EXTENDED=2)
+  assert.ok(raw.includes(Buffer.from([0x78, 0x01, 0x80, 0x01, 0x02])));
+  assert.equal(h['x-goog-ext-525005358-bin'], 'CgAQAQ==');
+});

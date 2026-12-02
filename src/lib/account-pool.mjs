@@ -12,6 +12,7 @@ import { fetchAccountStatus } from './http.mjs';
 import { createLogger } from './log.mjs';
 import { normalizeCatalogModels, parseAccountModels } from './models.mjs';
 import { UsageTracker } from './usage-tracker.mjs';
+import { HttpSession } from './http-session.mjs';
 
 function sumWindow(windows) {
   const valid = windows.filter((w) => w && Number.isFinite(Number(w.total)) && Number(w.total) > 0);
@@ -180,6 +181,10 @@ export class AccountPool {
             if (live?.cookies?.length) {
               session = { ...session, cookies: live.cookies, updatedAt: live.updatedAt };
               writeSecretJson(acctConfig.sessionFile, session);
+            } else if (acctConfig.transport === 'http' && acctConfig.attestation === false) {
+              // No browser in this mode: renew the saved cookies over HTTP first.
+              engine.httpSession ||= new HttpSession({ sessionFile: acctConfig.sessionFile });
+              session = await engine.httpSession.freshSession().catch(() => session);
             }
             const status = await fetchAccountStatus(session, 'en');
             const parsed = parseAccountModels(status.otAQ7b, status.jSf9Qc);

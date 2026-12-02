@@ -177,10 +177,12 @@ export function extractWizTokens(html) {
   const pushId = pick('qKIAYe');
   const apiKey = pick('d2zJAe');
   const serverToken = pick('PI9WOb');
+  const mendel = pick('GruApd');
+  const authUser = pick('QrtxK') || '0';
   const rawEmail = pick('oPEP7c').replace(/\\u0040/gi, '@');
   const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : '';
 
-  return { at, bl, sid, hl, pushId, apiKey, serverToken, email };
+  return { at, bl, sid, hl, pushId, apiKey, serverToken, mendel, authUser, email };
 }
 
 export function parseGoogleListAccounts(bodyText) {

@@ -43,6 +43,58 @@ export function thinkingLevelFor(model) {
   return THINKING_LEVEL[model?.thinkingKey] || 'THINKING_LEVEL_STANDARD';
 }
 
+// ---- session headers (x-goog-ext-*), built without the page -----------------------------------
+
+/** Protobuf enums inside x-goog-ext-525001261-bin (decoded from the page, 2026-12-02). */
+const CATEGORY_CODE = Object.freeze({ MODE_CATEGORY_FAST: 1, MODE_CATEGORY_PRO: 3, MODE_CATEGORY_AUTO: 4 });
+const THINKING_CODE = Object.freeze({ THINKING_LEVEL_STANDARD: 1, THINKING_LEVEL_EXTENDED: 2, THINKING_LEVEL_MEDIUM: 4 });
+/** Field 9: a fixed packed list the page sends (header capabilities). */
+const HEADER_CAPABILITIES = Buffer.from('04211605060810131426', 'hex');
+
+function varint(n) {
+  const out = [];
+  let v = Number(n) >>> 0;
+  while (v > 127) {
+    out.push((v & 127) | 128);
+    v >>>= 7;
+  }
+  out.push(v);
+  return Buffer.from(out);
+}
+const pbVarint = (field, n) => Buffer.concat([varint((field << 3) | 0), varint(n)]);
+const pbBytes = (field, buf) => {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf), 'utf8');
+  return Buffer.concat([varint((field << 3) | 2), varint(b.length), b]);
+};
+
+/**
+ * The x-goog-ext-* headers the page sends when it opens the channel
+ * (googleApiBridge.getBardBidiSessionMetadata). They select the model: without them every request
+ * was answered by the Auto router. `deviceId` is a per-install UUID (keep it stable per account).
+ */
+export function buildSessionExtHeaders({ model, locale = 'en', temporaryChat = true, build, timeZone, deviceId }) {
+  const category = CATEGORY_CODE[modeCategoryFor(model)];
+  const thinking = THINKING_CODE[thinkingLevelFor(model)];
+  const parts = [
+    pbVarint(1, 1),
+    pbBytes(5, model.modelId),
+    pbBytes(7, locale),
+    pbVarint(8, temporaryChat ? 1 : 0),
+    pbBytes(9, HEADER_CAPABILITIES),
+    ...(category ? [pbVarint(15, category)] : []),
+    ...(thinking ? [pbVarint(16, thinking)] : []),
+    ...(deviceId ? [pbBytes(17, deviceId)] : []),
+    ...(build ? [pbBytes(18, pbBytes(1, build))] : []),
+    ...(timeZone ? [pbBytes(28, timeZone)] : []),
+  ];
+  return {
+    'x-goog-ext-525001261-bin': Buffer.concat(parts).toString('base64'),
+    'x-goog-ext-73010989-bin': '',
+    'x-goog-ext-525005358-bin': Buffer.concat([pbBytes(1, ''), pbVarint(2, 1)]).toString('base64'),
+    'x-goog-ext-73010990-bin': '',
+  };
+}
+
 /**
  * `Authorization` for Google One Platform APIs: SAPISIDHASH and its 1P/3P variants, each
  * `<ts>_<sha1("<ts> <cookie> <origin>")>`.
