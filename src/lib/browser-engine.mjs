@@ -652,6 +652,7 @@ export class BrowserEngine {
         outputIdleMs: this.config.outputIdleMs || 120000,
         log: this.log,
         contextMs,
+        temporaryChat,
       });
     } catch (err) {
       // A rejected session or token: fetch the page tokens again on the next turn.

@@ -132,7 +132,7 @@ export function newClientTurnId() {
 }
 
 /** The two WebChannel messages of a turn: the session request and the GraphQL subscription. */
-export function buildTurnMessages({ text, model, turnId = newClientTurnId(), attestation = null, locale = 'en', darkMode = true }) {
+export function buildTurnMessages({ text, model, turnId = newClientTurnId(), attestation = null, locale = 'en', darkMode = true, temporaryChat = true }) {
   const modeId = model?.modelId;
   if (!modeId) throw new Error('HTTP transport: the model has no Gemini model id.');
   const request = {
@@ -145,6 +145,9 @@ export function buildTurnMessages({ text, model, turnId = newClientTurnId(), att
     smartModelSelectionEnabled: true,
     memoryOptions: { retrievalMode: 'RETRIEVAL_MODE_ENABLED' },
     isPersonalContextDisabled: false,
+    // Temporary chat: kept out of the account's history (what the page's "Turn on temporary chat"
+    // sends; the session header flag alone still saved every chat).
+    ...(temporaryChat ? { isTemporaryChat: true } : {}),
     clientTheme: darkMode ? 'CLIENT_THEME_DARK' : 'CLIENT_THEME_LIGHT',
     uiProperties: { darkModeEnabled: darkMode },
     query: { text: String(text ?? ''), isZeroStatePrompt: false },
@@ -291,10 +294,11 @@ export async function runHttpTurn({
   log = null,
   turnId = newClientTurnId(),
   contextMs = null,
+  temporaryChat = true,
 }) {
   const startedAt = Date.now();
   const text = String(prompt ?? '');
-  const { req0, req1, variablesJsonLength } = buildTurnMessages({ text, model, turnId, attestation: context.attestation, locale: context.locale || 'en' });
+  const { req0, req1, variablesJsonLength } = buildTurnMessages({ text, model, turnId, attestation: context.attestation, locale: context.locale || 'en', temporaryChat });
   if (variablesJsonLength > VARIABLES_JSON_MAX) {
     throw httpError(`Prompt too long for one Gemini request (${Math.round(variablesJsonLength / 1024)} KiB of the 1024 KiB allowed).`, { statusCode: 413, code: 'prompt_too_long' });
   }

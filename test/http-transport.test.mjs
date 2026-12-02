@@ -161,3 +161,11 @@ test('the advertised context follows the transport (page ~100k, http 240k)', asy
   assert.equal(effectiveWindow(hydro, 'http'), 240_000);
   assert.equal(toOpenAIModelObject(hydro, 'x', { transport: 'http' }).context_length, 240_000);
 });
+
+test('temporary chat is requested in the turn itself (default on)', async () => {
+  const { buildTurnMessages } = await import('../src/lib/http-transport.mjs');
+  const on = JSON.parse(buildTurnMessages({ text: 'x', model: { modelId: '56fdd199312815e2' } }).req1.start.variablesJson);
+  assert.equal(on.input.request.isTemporaryChat, true);
+  const off = JSON.parse(buildTurnMessages({ text: 'x', model: { modelId: '56fdd199312815e2' }, temporaryChat: false }).req1.start.variablesJson);
+  assert.equal(off.input.request.isTemporaryChat, undefined);
+});
