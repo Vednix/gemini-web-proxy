@@ -181,7 +181,9 @@ export function fitsHttpTurn(text) {
 
 // ---- network clients ---------------------------------------------------------------------------
 
-const keepAliveAgent = new https.Agent({ keepAlive: true, maxSockets: 16 });
+// No keep-alive: a pooled connection left idle between turns (90 s) was closed silently on the way
+// and the next request failed with ECONNRESET / ETIMEDOUT. A fresh TLS connection costs ~100 ms.
+const connectionAgent = new https.Agent({ keepAlive: false, maxSockets: 32 });
 
 /**
  * Node's https. Streams the response body to `onData`. The default client: Google accepted it
@@ -197,7 +199,7 @@ export function createNodeHttpClient() {
           url,
           {
             method,
-            agent: keepAliveAgent,
+            agent: connectionAgent,
             signal,
             headers: { ...headers, ...(body != null ? { 'Content-Length': Buffer.byteLength(body) } : {}) },
           },
@@ -297,6 +299,7 @@ export async function runHttpTurn({
   turnId = newClientTurnId(),
   contextMs = null,
   temporaryChat = true,
+  routedStallMs = 0,
 }) {
   const startedAt = Date.now();
   const text = String(prompt ?? '');
@@ -455,6 +458,18 @@ export async function runHttpTurn({
       const timer = setInterval(() => {
         const now = Date.now();
         if (finished || failure) return done();
+        // Gemini accepts the turn (phase ROUTED) and either starts streaming within ~5-10 s or
+        // never does (it ends the request minutes later with "Generation did not complete before
+        // the stream deadline"; seen on Neon, now and then on Hydrogen). Give up on such a turn as
+        // soon as the normal start time has clearly passed, so the single stall retry comes quickly.
+        if (routedStallMs > 0 && !stats.streamingAt && !firstContentAt && now - sentAt > routedStallMs) {
+          failure = Object.assign(
+            httpError(`${model?.name || model?.id || 'The model'} accepted the request but did not start within ${Math.round(routedStallMs / 1000)}s (Gemini stalled it).`, { statusCode: 503, code: 'gemini_no_response' }),
+            { waitedMs: routedStallMs },
+          );
+          log?.warn?.(`Gemini left the turn in phase ${stats.phases.join('>') || 'none'} for ${Math.round(routedStallMs / 1000)}s; treating it as stalled.`);
+          return done();
+        }
         if (!firstContentAt && now - sentAt > firstContentTimeoutMs) {
           failure = Object.assign(httpError(`${model?.name || model?.id || 'The model'} did not start answering within ${Math.round(firstContentTimeoutMs / 1000)}s.`, { statusCode: 503, code: 'gemini_no_response' }), { waitedMs: firstContentTimeoutMs });
           log?.warn?.(

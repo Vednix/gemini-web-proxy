@@ -179,3 +179,27 @@ test('temporary chat is requested in the turn itself (default on)', async () => 
   const off = JSON.parse(buildTurnMessages({ text: 'x', model: { modelId: '56fdd199312815e2' }, temporaryChat: false }).req1.start.variablesJson);
   assert.equal(off.input.request.isTemporaryChat, undefined);
 });
+
+test('a turn that stays in phase ROUTED is given up as stalled after the routed window', async () => {
+  const routedOnly = { ...gen('ROUTED', null) };
+  const client = {
+    name: 'fake',
+    streaming: true,
+    async request({ method, url, onData, signal }) {
+      if (method === 'POST' && /X-HTTP-Session-Id/.test(url)) {
+        const open = JSON.stringify([[0, ['c', 'SID1', '', 8, 14, 30000]]]);
+        return { status: 200, headers: { 'x-http-session-id': 'GS' }, text: `${open.length}\n${open}` };
+      }
+      if (method === 'POST') return { status: 200, headers: {}, text: '' };
+      onData(frame(1, routedOnly));
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+      return { status: 200, headers: {}, text: '' };
+    },
+  };
+  const started = Date.now();
+  await assert.rejects(
+    runHttpTurn({ context, prompt: 'x', model: hydrogenHigh, client, routedStallMs: 600, firstContentTimeoutMs: 60000 }),
+    (err) => err.code === 'gemini_no_response' && /did not start/.test(err.message),
+  );
+  assert.ok(Date.now() - started < 5000, 'gave up at the routed window, not the 60 s watchdog');
+});

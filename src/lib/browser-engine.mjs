@@ -657,21 +657,40 @@ export class BrowserEngine {
     const contextMs = Date.now() - contextStartedAt;
     const client = await getHttpClient(this.config);
     const promptChars = String(options.prompt || '').length;
-    try {
-      return await runHttpTurn({
+    let delivered = false;
+    const onDelta = options.onDelta
+      ? (d) => {
+          delivered = true;
+          options.onDelta(d);
+        }
+      : null;
+    const attempt = () =>
+      runHttpTurn({
         context,
         prompt: options.prompt,
         model: options.model,
         client,
         signal: options.signal,
-        onDelta: options.onDelta,
+        onDelta,
         timeoutMs: this.config.requestTimeoutMs || 300000,
         firstContentTimeoutMs: contentWatchdogWindow(this.config.firstFrameTimeoutMs ?? 90000, { promptChars }) || 600000,
+        // Normal start: ~5 s for a short prompt, ~10 s for 200k characters (measured 2026-12-02).
+        routedStallMs: this.config.firstFrameTimeoutMs === 0 ? 0 : 15000 + Math.ceil(promptChars / 15),
         outputIdleMs: this.config.outputIdleMs || 120000,
         log: this.log,
         contextMs,
         temporaryChat,
       });
+    try {
+      try {
+        return await attempt();
+      } catch (err) {
+        // One retry for a dropped connection before any output; anything else is the turn's error.
+        const network = /^(ECONNRESET|ETIMEDOUT|EPIPE|ECONNABORTED|EAI_AGAIN)$/.test(err?.code || '') || /socket hang up|read ETIMEDOUT|read ECONNRESET/i.test(err?.message || '');
+        if (!network || delivered || options.signal?.aborted) throw err;
+        this.log.warn(`HTTP turn lost its connection (${err.code || err.message}); sending it once more.`);
+        return await attempt();
+      }
     } catch (err) {
       // A rejected session or token: fetch the page tokens again on the next turn.
       if (err?.statusCode === 401 || err?.code === 'session_signed_out') this.httpSession?.invalidate();
