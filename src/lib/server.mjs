@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
+import { isGeminiServerExtensionError } from './emulate.mjs';
 import { maskEmail, readJsonSafe } from './config.mjs';
 import {
   parseEmulatedResponse,
@@ -82,6 +83,26 @@ const MAX_IMAGE_RETRIES = 2;
 // Gemini sometimes answers with its own error banner or an invalid envelope twice in a row
 // (seen in tool-calling stress runs on 2026-11-30), so a reply is corrected up to twice.
 const MAX_REPLY_RETRIES = 2;
+
+/**
+ * After the corrective retries, a reply that is still only Gemini's own error banner ("I'm having
+ * a hard time fulfilling your request", ...) is an error, not an answer: returned as one, an agent
+ * (Codex) took it as the final reply and stopped. Seen 2026-12-02 when Neon refused every turn on
+ * both accounts while Hydrogen worked.
+ */
+function failOnErrorBanner(parsed, text, modelLabel) {
+  if (parsed?.toolCalls?.length) return;
+  const shown = String(parsed?.content ?? text ?? '').trim();
+  if (!isGeminiServerExtensionError(shown, false)) return;
+  const err = new Error(
+    `${modelLabel} answered only with Gemini's error message ("${shown.slice(0, 90)}") after ${MAX_REPLY_RETRIES + 1} attempts. ` +
+      'The model may be unavailable on this account right now; try another model (for example gemini-4-hydrogen).',
+  );
+  err.statusCode = 503;
+  err.code = 'gemini_error';
+  err.errorCode = 'gemini_error';
+  throw err;
+}
 
 /**
  * Model to retry on when the requested one accepted the prompt but never streamed a frame
@@ -969,6 +990,7 @@ export function createProxyServer({
                 parsed = parseEmulatedResponse(finalText, stagedState.activeTools, body.tool_choice);
               }
 
+              failOnErrorBanner(parsed, finalText, modelLabel);
               warnIfSilentDowngrade(logger, resolvedModel, finalTurn, slot.accountId, catalog);
               logChatSummary(logger, config, logLabel, slot.accountId, parsed, finalTurn.timings);
               const textToks = estimateTextTokens(finalText);
@@ -1090,6 +1112,7 @@ export function createProxyServer({
 
           // Gemini stopped a long answer without finishing it (about 30k output tokens).
           if (turn.truncated && parsed.finishReason === 'stop') parsed = { ...parsed, finishReason: 'length' };
+          failOnErrorBanner(parsed, turn.text, modelLabel);
           warnIfSilentDowngrade(logger, resolvedModel, turn, slot.accountId, catalog);
           logChatSummary(logger, config, logLabel, slot.accountId, parsed, turn.timings);
           const textToks = estimateTextTokens(turn.text);
