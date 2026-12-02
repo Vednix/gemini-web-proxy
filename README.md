@@ -38,6 +38,13 @@ Unlock whatever Gemini Web tier your signed-in Google account holds — includin
 
 ## Hardware Requirements (Estimated & Measured)
 
+**Text over HTTP without a browser** (`GEMINI_WEB_TRANSPORT=http` + `GEMINI_WEB_ATTESTATION=off`, see
+[docs/HTTP-TRANSPORT.md](docs/HTTP-TRANSPORT.md)): the proxy is a plain Node process, **~80 MB RSS**
+measured on Windows with no Chromium running and no idle CPU. A browser is needed only to sign in
+and for image/video turns, so 1 vCPU and 512 MB-1 GB RAM are enough for text and tool calls. With
+attestation `on`, add one idle headless Chromium per account (figures below). The table below is
+for the page transport (the default).
+
 Measured baselines across real Windows 11 and headless Debian 12 VMs:
 
 - **Windows 11 x64** (`Node v24.16.0` + headless Chromium): Node RSS **~65 MB**, Chromium process tree **~843 MB** (~**908 MB total active idle**), mature `browser-profile/` **~325 MB**, Portable Chrome **~350–450 MB**.

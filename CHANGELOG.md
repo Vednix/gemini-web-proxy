@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **HTTP transport** (`GEMINI_WEB_TRANSPORT=http`, `docs/HTTP-TRANSPORT.md`): text turns are sent straight to the endpoint the Gemini page uses (`executeGraphqlStream`) instead of being typed into the page. Setup per turn 0.2-0.3 s instead of 2-7 s, prompts read whole up to ~250k tokens (1 MiB request cap) instead of ~100k, and no menus or selectors that a UI change can break. Works for accounts on both Gemini UIs. Media turns and attachments still use the page; an HTTP failure is returned as is (no hidden fallback).
+- **Browserless mode** (`GEMINI_WEB_ATTESTATION=off`): with the HTTP transport, text turns need no Chromium at all; cookies are renewed over HTTP (Google's RotateCookies), page tokens come from `GET /app` and the session headers are built in Node. The proxy then runs in ~80 MB; a browser is only needed to sign in and for image/video. `GEMINI_WEB_ATTESTATION=on` keeps one Chromium per account to attach a BotGuard attestation to every turn, in case Google starts requiring it.
+- **Optional CycleTLS client** (`GEMINI_WEB_HTTP_CLIENT=cycletls`, `npm install cycletls`): sends HTTP turns with Chrome's TLS fingerprint if Google ever filters Node's; documented, not yet exercised live.
+
 - **Stalled-turn watchdog, tab recovery & Neon fallback** (2026-11-30):
   - Gemini Web sometimes accepts a prompt, sends the conversation-id frame and then goes silent (seen on `gemini-4-neon` for hours on 2026-11-30, and intermittently on Hydrogen). A content watchdog (`GEMINI_WEB_FIRST_FRAME_TIMEOUT_MS`, default `90000`, `+1s` per 4k prompt chars, doubled for images, off for video) cancels such turns with `503 gemini_no_response` instead of waiting the full 300s.
   - A stalled turn is retried once on a reloaded tab: on `GEMINI_WEB_STALL_FALLBACK` (default `gemini-4-hydrogen`, same `reasoning_effort`) when the stalled model differs, otherwise on the same model. Fallbacks are explicit: `X-Gemini-Fallback-From` header and `gemini_web.fallback_from` (also in the last SSE chunk).
