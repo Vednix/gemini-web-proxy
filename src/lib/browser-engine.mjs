@@ -621,7 +621,20 @@ export class BrowserEngine {
     } else {
       // Attestation off: no browser at all (session.json, cookie rotation, GET /app).
       this.httpSession ||= new HttpSession({ sessionFile: this.config.sessionFile, log: this.log });
-      context = await this.httpSession.context(options.model, { temporaryChat });
+      try {
+        context = await this.httpSession.context(options.model, { temporaryChat });
+      } catch (err) {
+        // The saved cookies are older than the browser profile's (e.g. right after switching to
+        // this mode): open Chromium once, save its live cookies, close it, and try again. At most
+        // once every 10 minutes, so a really signed-out account fails fast.
+        if (err?.code !== 'session_signed_out' || Date.now() - (this.cookieRepairAt || 0) < 600000) throw err;
+        this.cookieRepairAt = Date.now();
+        this.log.info('Saved session cookies are stale; refreshing them from the browser profile once.');
+        await this.ensureStarted();
+        await this.hibernate();
+        this.httpSession.invalidate();
+        context = await this.httpSession.context(options.model, { temporaryChat });
+      }
     }
     const contextMs = Date.now() - contextStartedAt;
     const client = await getHttpClient(this.config);
