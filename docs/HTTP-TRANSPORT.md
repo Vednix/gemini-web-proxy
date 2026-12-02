@@ -30,8 +30,21 @@ typed at ~150 ms per key with the mouse moving, and refused when inserted at onc
 burst; it was refused from the proxy every time before this. So in `auto` (and `on`), a Neon turn
 first gets real mouse movement and a short phrase typed at a human pace into the composer
 (cleared afterwards, ~4-6 s), then the attestation, then the HTTP request. Neon then answered on
-both test accounts; consecutive Neon turns still stall now and then (no reply in 90 s, then the
-`GEMINI_WEB_STALL_FALLBACK` retry), as they did on the page path.
+both test accounts.
+
+**Neon stalls and rate.** A Neon turn either starts streaming 5-10 s after Gemini routes it
+(phase `ROUTED` -> `STREAMING`) or never does: Gemini ends it minutes later with "Generation did not
+complete before the stream deadline". Measured 2026-12-02: ~30% of Neon turns stalled when spaced
+2.5 minutes apart, 60-70% in bursts of 10, and after ~20 Neon turns in a few minutes one account
+switched from stalling to refusing ("Sorry, something went wrong"). Hydrogen stalled once in the
+same period. So Google tolerates a limited rate of automated Neon turns per account. The proxy:
+
+- gives up on a turn still in `ROUTED` after 15 s + 1 s per 15k prompt characters (successful turns
+  stream within ~10 s even with 200k characters), so the single stall retry comes in seconds;
+- retries once on another pooled account; with `GEMINI_WEB_STALL_FALLBACK=off` the retry stays on
+  Neon, otherwise it uses the fallback model (Hydrogen by default);
+- spreading Neon turns over several accounts lowers the per-account rate; avoid bursts of Neon
+  turns when testing.
 
 The attestation comes from the page's `botguardBridge` on the new UI. The old UI registers no
 bridges, but the same BotGuard code sits in its app namespace; the proxy finds the hash and the
